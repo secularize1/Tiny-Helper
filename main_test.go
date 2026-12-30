@@ -63,7 +63,8 @@ func TestWorkspaceBoundaries(t *testing.T) {
 func TestCompactionAndPreset(t *testing.T) {
 	c := Config{Mode: "native", Context: 8192, Output: 1024}
 	preset := estimate([]Message{{Role: "system", Content: promptFor(c)}}, c.Mode)
-	if preset > 500 {
+	// Separate read/write/edit contracts are worth a small fixed cost; still below 550 tokens.
+	if preset > 550 {
 		t.Fatalf("preset too large: %d", preset)
 	}
 	history := []Message{{Role: "user", Content: strings.Repeat("old", 2000)}, {Role: "assistant", Content: strings.Repeat("old", 2000)}}

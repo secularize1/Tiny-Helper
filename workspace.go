@@ -563,6 +563,17 @@ func (l *limitedOutput) String() string {
 	}
 	return s
 }
+
+// Keep the existing bounded, interleaved live output while separately
+// recording whether stderr was emitted. A zero process exit can still contain
+// diagnostics (e.g. Blender script exceptions without --python-exit-code).
+type stderrOutput struct {
+	target *limitedOutput
+	count  int
+}
+
+func (o *stderrOutput) Write(p []byte) (int, error) { o.count += len(p); return o.target.Write(p) }
+
 func minimalEnv() []string {
 	allow := map[string]bool{"PATH": true, "HOME": true, "USERPROFILE": true, "SYSTEMROOT": true, "WINDIR": true, "COMSPEC": true, "PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "LOCALAPPDATA": true, "APPDATA": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "GOPATH": true, "GOROOT": true, "HOMEDRIVE": true, "HOMEPATH": true, "USERNAME": true, "USERDOMAIN": true, "PROCESSOR_ARCHITECTURE": true, "NUMBER_OF_PROCESSORS": true, "PSMODULEPATH": true}
 	var out []string
@@ -603,7 +614,8 @@ func (w *Workspace) run(ctx context.Context, command string, progress func(strin
 	var out limitedOutput
 	out.limit = w.maxChars * 3
 	cmd.Stdout = &out
-	cmd.Stderr = &out
+	stderr := stderrOutput{target: &out}
+	cmd.Stderr = &stderr
 	cleanup, e := startContained(ctx, cmd, command)
 	if e != nil {
 		return out.String(), e
@@ -622,6 +634,9 @@ func (w *Workspace) run(ctx context.Context, command string, progress func(strin
 			}
 			if e != nil {
 				return out.String(), e
+			}
+			if stderr.count > 0 {
+				return "Exit 0\n[stderr present; exit code alone does not verify task outputs]\n" + out.String(), nil
 			}
 			return "Exit 0\n" + out.String(), nil
 		case <-ticker.C:
@@ -684,6 +699,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 	}
 	path, e := w.resolve(a.Path, a.Op == "write")
 	if e != nil {
+		if a.Op == "read" && os.IsNotExist(e) {
+			return "ERROR: file not found. If the user requested a new file, create it with write_file (path,text), or write in text mode. Do not read again before creation."
+		}
 		return "ERROR: " + e.Error()
 	}
 	var out string

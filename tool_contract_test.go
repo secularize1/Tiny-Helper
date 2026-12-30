@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -239,5 +240,118 @@ func TestDedicatedEditLedgerAndRepeatBound(t *testing.T) {
 	evidence.record(args, "OK: a.txt updated", false)
 	if evidence.pending() || evidence.repeatedInvalid() {
 		t.Fatal("success did not resolve the failure")
+	}
+}
+
+func TestWriteFileContractAndMissingRead(t *testing.T) {
+	root := t.TempDir()
+	w, e := newWorkspace(root, 2000, 10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	result := w.execute(context.Background(), ToolArgs{Op: "read", Path: "new.py"}, false, func(string, string, string) bool { return false })
+	if !strings.HasPrefix(result, "ERROR: file not found.") || !strings.Contains(result, "write_file") || strings.Contains(result, root) {
+		t.Fatalf("missing-file feedback: %s", result)
+	}
+	mk := func(raw string) Call { return Call{Function: Function{Name: "write_file", Arguments: raw}} }
+	a, e := decodeNativeCall(mk(`{"path":"new.py","text":"print(1)"}`))
+	if e != nil || a.Op != "write" || a.Path != "new.py" {
+		t.Fatal(a, e)
+	}
+	if _, e = decodeNativeCall(mk(`{"path":"new.py"}`)); e == nil {
+		t.Fatal("missing text accepted")
+	}
+	if res := w.execute(context.Background(), a, false, func(string, string, string) bool { return true }); !strings.HasPrefix(res, "OK:") {
+		t.Fatal(res)
+	}
+}
+func TestMissingFileReadCycleStops(t *testing.T) {
+	root := t.TempDir()
+	calls := 0
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		contractTool(w, fmt.Sprint("read", calls), `{"op":"read","path":"new.py"}`)
+	}))
+	defer p.Close()
+	a := newApp()
+	cfg := Config{BaseURL: p.URL, Model: "fixture", Workspace: root, Mode: "native", Context: 8192, Output: 1024, Steps: 8, ToolChars: 2000, Timeout: 10}
+	var incomplete bool
+	a.run(context.Background(), cfg, "create new.py", func(e Event) {
+		if e.Kind == "incomplete" {
+			incomplete = true
+		}
+		if e.Kind == "done" {
+			t.Error("missing read loop marked done")
+		}
+	})
+	if calls != 3 || !incomplete {
+		t.Fatalf("loop not stopped: calls=%d incomplete=%v", calls, incomplete)
+	}
+}
+func TestFailedCommandDoesNotMarkTaskComplete(t *testing.T) {
+	for _, recover := range []bool{false, true} {
+		t.Run(fmt.Sprint(recover), func(t *testing.T) {
+			root := t.TempDir()
+			calls := 0
+			p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					contractTool(w, "failed", `{"op":"run","command":"exit 7"}`)
+					return
+				}
+				if calls == 2 && recover {
+					contractTool(w, "corrected", `{"op":"run","command":"echo verified"}`)
+					return
+				}
+				sendSSE(w, `{"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}`)
+			}))
+			defer p.Close()
+			a := newApp()
+			cfg := Config{BaseURL: p.URL, Model: "fixture", Workspace: root, Mode: "native", Context: 8192, Output: 1024, Steps: 8, ToolChars: 2000, Timeout: 10}
+			var incomplete, done bool
+			a.run(context.Background(), cfg, "run explicitly approved command", func(e Event) {
+				if e.Kind == "approval" {
+					a.mu.Lock()
+					a.pending[e.ID] <- Decision{Allow: true}
+					a.mu.Unlock()
+				}
+				if e.Kind == "incomplete" && e.Op == "run" {
+					incomplete = true
+				}
+				if e.Kind == "done" {
+					done = true
+				}
+			})
+			if recover {
+				if !done || incomplete || calls != 3 {
+					t.Fatal("successful later command not recognized")
+				}
+			} else {
+				if done || !incomplete || calls != 2 {
+					t.Fatal("failed command reported done")
+				}
+			}
+		})
+	}
+}
+
+func TestStderrWithZeroExitIsVisible(t *testing.T) {
+	root := t.TempDir()
+	w, e := newWorkspace(root, 2000, 10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	command := "printf diagnostic >&2"
+	if runtime.GOOS == "windows" {
+		command = "[Console]::Error.WriteLine('diagnostic')"
+	}
+	result := w.execute(context.Background(), ToolArgs{Op: "run", Command: command}, false, func(string, string, string) bool { return true })
+	if !strings.HasPrefix(result, "Exit 0\n[stderr present;") || !strings.Contains(result, "diagnostic") {
+		t.Fatalf("missing error-stream warning: %s", result)
+	}
+	var evidence workflowEvidence
+	evidence.record(ToolArgs{Op: "run"}, result)
+	if evidence.commandFailed {
+		t.Fatal("stderr alone is not a nonzero exit")
 	}
 }

@@ -18,6 +18,8 @@ func decodeNativeCall(call Call) (ToolArgs, error) {
 		return decodeWorkspaceArgs([]byte(call.Function.Arguments))
 	case "edit_file":
 		return decodeToolArgs([]byte(call.Function.Arguments), "edit")
+	case "write_file":
+		return decodeToolArgs([]byte(call.Function.Arguments), "write")
 	default:
 		return ToolArgs{}, errors.New("unknown workspace function")
 	}
@@ -33,7 +35,7 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 	}
 	if forced != "" {
 		if a.Op != "" && a.Op != forced {
-			return a, errors.New("edit_file only supports edit operation")
+			return a, errors.New("function operation does not match the tool name")
 		}
 		a.Op = forced
 	}
@@ -149,6 +151,37 @@ func (m *mutationEvidence) summary() string {
 	return "文件操作尚未成功：" + strings.Join(paths, "、") + "。请以工具结果和磁盘变更为准。"
 }
 
-const repairInstruction = " A file tool rejected malformed arguments. Use edit_file(path,old,new) or edits pairs for exact replacement; text is only for workspace write. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."
+const repairInstruction = " A file tool rejected malformed arguments. Use edit_file(path,old,new) or edits pairs for exact replacement; text is only for write_file. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."
 
 const repairTextInstruction = " A file tool rejected malformed arguments. Send TOOL with op edit, path, old and new (or edits pairs); text is only for write. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."
+
+// Repeating an unchanged missing-file read wastes model calls, not disk I/O.
+// A different tool or successful read resets the counter. Track the last
+// terminal command separately; never mark its nonzero exit as success.
+type workflowEvidence struct {
+	missing       string
+	misses        int
+	commandFailed bool
+}
+
+func (w *workflowEvidence) record(a ToolArgs, result string) {
+	if a.Op == "read" && strings.HasPrefix(result, "ERROR: file not found.") {
+		key := mutationKey(a.Path)
+		if key == w.missing {
+			w.misses++
+		} else {
+			w.missing = key
+			w.misses = 1
+		}
+	} else {
+		w.missing = ""
+		w.misses = 0
+	}
+	if a.Op == "run" {
+		w.commandFailed = !strings.HasPrefix(result, "Exit 0")
+	}
+}
+func (w workflowEvidence) stuck() bool { return w.misses >= 3 }
+func (w workflowEvidence) stuckSummary() string {
+	return "同一文件连续不存在：" + capText(w.missing, 120) + "。已暂停重复读取；如需新建，请使用写入工具。"
+}
