@@ -128,7 +128,10 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		        const src=mark && getComputedStyle(mark).backgroundImage.slice(5,-2);
 		        const icon=new Image();icon.src=src||'';await icon.decode();
 		        const separated=document.querySelector('#workspaceDialog #workspaceDraft') && !document.querySelector('#workspaceDialog #context') && document.querySelector('#modelPanel #context') && document.querySelector('#agentPanel #steps');
-		        window.tinyPackageReady(!!separated && icon.naturalWidth===128 && icon.naturalHeight===128 && r.ok && text.includes('===== WebView2Loader.txt =====') && text.includes('Microsoft Corporation') && text.includes('===== markdown-it.txt ====='));
+				        const stateResponse=await fetch('/api/state',{headers:{'X-Tiny-Token':sessionStorage.getItem('tiny-token')||''}});
+				        const fresh=await stateResponse.json();
+				        const unconfigured=stateResponse.ok && fresh.profiles.length===0 && !fresh.config.profileID && !fresh.config.model && document.querySelector('#provider').value==='' && document.querySelector('#model').value==='' && getComputedStyle(document.querySelector('#setupConnection')).display!=='none';
+		        window.tinyPackageReady(!!separated && unconfigured && icon.naturalWidth===128 && icon.naturalHeight===128 && r.ok && text.includes('===== WebView2Loader.txt =====') && text.includes('Microsoft Corporation') && text.includes('===== markdown-it.txt ====='));
 		        return;
 		      }
 		      await new Promise(resolve=>setTimeout(resolve,100));
@@ -178,7 +181,7 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		}
 	}
 	if smoke {
-		fmt.Println("Standalone WebView2 window and license bundle verified")
+		fmt.Println("Standalone WebView2 window, blank first-run provider configuration and license bundle verified")
 	}
 	return nil
 }

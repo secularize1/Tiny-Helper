@@ -37,7 +37,7 @@ func TestPersistentConversationAndProfiles(t *testing.T) {
 	}
 	var state PublicState
 	json.NewDecoder(res.Body).Decode(&state)
-	if len(state.Profiles) != 2 || !state.Profiles[1].HasKey {
+	if len(state.Profiles) != 1 || !state.Profiles[0].HasKey {
 		t.Fatal("profile not added")
 	}
 	cfg := state.Config
@@ -88,7 +88,7 @@ func TestPersistentConversationAndProfiles(t *testing.T) {
 	restored := b.publicLocked()
 	history := b.history
 	b.mu.Unlock()
-	if restored.Active != state.Active || restored.Config.Model != "model-a" || restored.Config.Reasoning != "medium" || restored.Config.Output != 512 || len(restored.Profiles) != 2 {
+	if restored.Active != state.Active || restored.Config.Model != "model-a" || restored.Config.Reasoning != "medium" || restored.Config.Output != 512 || len(restored.Profiles) != 1 {
 		t.Fatalf("bad restored state %+v", restored)
 	}
 	if len(restored.Events) < 2 || len(history) < 2 || history[1].Content != "saved reply" {
@@ -121,7 +121,7 @@ func TestReasoningModes(t *testing.T) {
 	}))
 	defer mock.Close()
 	a := newApp()
-	for _, cfg := range []Config{{ProfileID: "zhiyin", Reasoning: "max"}, {ProfileID: "zhiyin", Reasoning: "light"}, {ProfileID: "custom", Reasoning: "light"}, {ProfileID: "custom", Reasoning: "high"}} {
+	for _, cfg := range []Config{{ProfileID: "provider-a", Reasoning: "max"}, {ProfileID: "provider-b", Reasoning: "max"}, {ProfileID: "provider-a", Reasoning: "light"}, {ProfileID: "provider-b", Reasoning: "light"}, {ProfileID: "provider-a", Reasoning: "medium"}, {ProfileID: "provider-b", Reasoning: "high"}} {
 		cfg.BaseURL = mock.URL
 		cfg.Model = "m"
 		cfg.Mode = "chat"
@@ -130,7 +130,107 @@ func TestReasoningModes(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if strings.Join(efforts, ",") != "max,none,,high" {
+	if strings.Join(efforts, ",") != "xhigh,xhigh,,,medium,high" {
 		t.Fatal(efforts)
+	}
+}
+
+func TestBlankInstallationAndSettingsWithoutConnection(t *testing.T) {
+	dir := t.TempDir()
+	a := newApp()
+	if e := a.loadStore(dir); e != nil {
+		t.Fatal(e)
+	}
+	initial := a.publicLocked()
+	if len(initial.Profiles) != 0 || initial.Config.ProfileID != "" || initial.Config.Model != "" {
+		t.Fatal("fresh app has preconfigured provider/model")
+	}
+	s := httptest.NewServer(a.handler())
+	defer s.Close()
+	cfg := initial.Config
+	cfg.ChatID = initial.Active
+	cfg.Context = 4096
+	cfg.Output = 512
+	cfg.Steps = 9
+	r := postLocal(t, s, a, "/api/chat/settings", cfg)
+	r.Body.Close()
+	if r.StatusCode != 200 || a.publicLocked().Config.Context != 4096 || a.publicLocked().Config.Steps != 9 {
+		t.Fatal("unconfigured settings failed")
+	}
+	r = postLocal(t, s, a, "/api/run", RunInput{Config: cfg, Prompt: "local work"})
+	r.Body.Close()
+	if r.StatusCode != 400 {
+		t.Fatal("unconfigured request was accepted")
+	}
+	b := newApp()
+	if e := b.loadStore(dir); e != nil {
+		t.Fatal("blank persisted install cannot reload", e)
+	}
+	if len(b.publicLocked().Profiles) != 0 || b.publicLocked().Config.Context != 4096 {
+		t.Fatal("blank reloaded state differs")
+	}
+}
+
+func TestExistingConnectionsAreOrdinaryEditableProfiles(t *testing.T) {
+	dir := t.TempDir()
+	state := newState()
+	state.Profiles = []*Profile{{ID: "user-saved-connection", Name: "Existing connection", BaseURL: "https://example.test/v1", Models: []ModelInfo{{"custom-model", 16384, 2048}}}}
+	state.Chats[0].Config.ProfileID = state.Profiles[0].ID
+	state.Chats[0].Config.Model = "manual-model"
+	state.Chats[0].Config.Context = 16384
+	state.Chats[0].Events = []Event{{Kind: "text", Text: "preserve this history"}}
+	state.Chats[0].History = []Message{{Role: "assistant", Content: "preserve this history"}}
+	raw, e := json.Marshal(state)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(dir, "state.json"), raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	a := newApp()
+	if e = a.loadStore(dir); e != nil {
+		t.Fatal(e)
+	}
+	before := a.publicLocked()
+	if before.Config.ProfileID != "user-saved-connection" || before.Config.Model != "manual-model" || len(before.Events) != 1 || before.Profiles[0].Name != "Existing connection" {
+		t.Fatal("upgrade altered existing settings")
+	}
+	s := httptest.NewServer(a.handler())
+	defer s.Close()
+	r := postLocal(t, s, a, "/api/profile/save", map[string]string{"id": "user-saved-connection", "name": "Renamed", "baseURL": "https://example.test/v1"})
+	r.Body.Close()
+	if r.StatusCode != 200 || a.publicLocked().Profiles[0].Name != "Renamed" || a.publicLocked().Config.Model != "manual-model" {
+		t.Fatal("rename changed model or was blocked")
+	}
+	r = postLocal(t, s, a, "/api/profile/delete", map[string]any{"id": "user-saved-connection", "confirm": false})
+	r.Body.Close()
+	if r.StatusCode != 409 || len(a.publicLocked().Profiles) != 1 {
+		t.Fatal("unconfirmed deletion")
+	}
+	// Explicit deletion must roll back if durable storage is unavailable.
+	storePath := a.storePath
+	blocked := filepath.Join(dir, "blocked")
+	if e := os.WriteFile(blocked, []byte("fixture"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	a.storePath = filepath.Join(blocked, "state.json")
+	r = postLocal(t, s, a, "/api/profile/delete", map[string]any{"id": "user-saved-connection", "confirm": true})
+	r.Body.Close()
+	if r.StatusCode != 500 || len(a.publicLocked().Profiles) != 1 || a.publicLocked().Config.Model != "manual-model" || len(a.history) != 1 {
+		t.Fatal("failed deletion changed local state")
+	}
+	a.storePath = storePath
+	r = postLocal(t, s, a, "/api/profile/delete", map[string]any{"id": "user-saved-connection", "confirm": true})
+	r.Body.Close()
+	after := a.publicLocked()
+	if r.StatusCode != 200 || len(after.Profiles) != 0 || after.Config.ProfileID != "" || after.Config.Model != "" || len(after.Events) != 1 || len(a.history) != 1 {
+		t.Fatal("delete affected history or left a stale selection")
+	}
+	b := newApp()
+	if e = b.loadStore(dir); e != nil {
+		t.Fatal(e)
+	}
+	if len(b.publicLocked().Profiles) != 0 || len(b.publicLocked().Events) != 1 {
+		t.Fatal("empty connections failed to persist")
 	}
 }

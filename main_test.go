@@ -116,7 +116,7 @@ func TestAgentEndToEnd(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/v1/models" {
-			writeJSON(w, 200, map[string]any{"data": []ModelInfo{{ID: "qwen35", Context: 16384, Output: 4096}}})
+			writeJSON(w, 200, map[string]any{"data": []ModelInfo{{ID: "fixture-model", Context: 16384, Output: 4096}}})
 			return
 		}
 		var body struct {
@@ -152,7 +152,7 @@ func TestAgentEndToEnd(t *testing.T) {
 		t.Fatal("unauthenticated", res.StatusCode)
 	}
 	res.Body.Close()
-	c := Config{BaseURL: provider.URL + "/v1", APIKey: "fixture-key", Model: "qwen35", Workspace: root, Context: 16384, Output: 1024, Mode: "native", Steps: 6, ToolChars: 3000, Timeout: 10}
+	c := Config{BaseURL: provider.URL + "/v1", APIKey: "fixture-key", Model: "fixture-model", Workspace: root, Context: 16384, Output: 1024, Mode: "native", Steps: 6, ToolChars: 3000, Timeout: 10}
 	res = postLocal(t, local, a, "/api/models", c)
 	if res.StatusCode != 200 {
 		t.Fatal(res.Status)

@@ -57,13 +57,13 @@ func TestUnchangedSettingsDoNotWriteAndFailureRollsBack(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("identical settings caused disk write: %d", res.StatusCode)
 	}
-	c.Model = "different"
+	c.Steps = c.Steps + 1
 	res = postLocal(t, s, a, "/api/chat/settings", c)
 	res.Body.Close()
 	if res.StatusCode != 500 {
 		t.Fatalf("expected storage failure: %d", res.StatusCode)
 	}
-	if a.publicLocked().Config.Model != state.Config.Model {
+	if a.publicLocked().Config.Steps != state.Config.Steps {
 		t.Fatal("failed settings were applied")
 	}
 }
@@ -136,6 +136,12 @@ func TestProfileSaveFailureRollsBack(t *testing.T) {
 	if err := a.loadStore(dir); err != nil {
 		t.Fatal(err)
 	}
+	// A user-configured connection, not a built-in provider.
+	a.state.Profiles = []*Profile{{ID: "existing", Name: "Existing", BaseURL: "https://example.test/v1"}}
+	a.activeLocked().Config.ProfileID = "existing"
+	if err := a.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
 	initial := a.publicLocked()
 	blocked := filepath.Join(dir, "blocked")
 	if err := os.WriteFile(blocked, []byte("x"), 0600); err != nil {
@@ -144,7 +150,7 @@ func TestProfileSaveFailureRollsBack(t *testing.T) {
 	a.storePath = filepath.Join(blocked, "state.json")
 	s := httptest.NewServer(a.handler())
 	defer s.Close()
-	for _, data := range []map[string]string{{"name": "new", "baseURL": "https://example.test/v1", "key": "fixture"}, {"id": "zhiyin", "name": "changed", "baseURL": "https://other.test/v1", "key": "fixture"}} {
+	for _, data := range []map[string]string{{"name": "new", "baseURL": "https://example.test/v1", "key": "fixture"}, {"id": "existing", "name": "changed", "baseURL": "https://other.test/v1", "key": "fixture"}} {
 		res := postLocal(t, s, a, "/api/profile/save", data)
 		res.Body.Close()
 		if res.StatusCode != 500 {

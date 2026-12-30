@@ -52,7 +52,7 @@ func contractTool(w http.ResponseWriter, id, args string, names ...string) {
 	chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]string{"name": name, "arguments": args}}}}, "finish_reason": "tool_calls"}}})
 	sendSSE(w, string(chunk))
 }
-func TestMalformedGemmaEditRepairOnlyOnce(t *testing.T) {
+func TestMalformedModelEditRepairOnlyOnce(t *testing.T) {
 	for _, repairSucceeds := range []bool{true, false} {
 		t.Run(fmt.Sprint(repairSucceeds), func(t *testing.T) {
 			root := t.TempDir()

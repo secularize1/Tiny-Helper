@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-const zhiyinURL = "https://appear-panhandle-eggbeater.ngrok-free.dev/v1"
-
 type Profile struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
@@ -67,12 +65,12 @@ type PublicState struct {
 }
 
 func defaultConfig() Config {
-	return Config{Workspace: installedWorkspace(), ProfileID: "zhiyin", Model: "qwen35", Reasoning: "light", Context: 16384, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native"}
+	return Config{Workspace: installedWorkspace(), Reasoning: "light", Context: 8192, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native"}
 }
 func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
 func newState() *DiskState {
 	chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: defaultConfig(), Events: []Event{}}
-	return &DiskState{Profiles: []*Profile{{ID: "zhiyin", Name: "知音", BaseURL: zhiyinURL, Models: []ModelInfo{{"qwen35", 16384, 4096}, {"gemma4", 16384, 4096}, {"piano", 8192, 4096}, {"base", 8192, 4096}}}}, Chats: []*Chat{chat}, Active: chat.ID}
+	return &DiskState{Profiles: []*Profile{}, Chats: []*Chat{chat}, Active: chat.ID}
 }
 func dataDir() string {
 	if runtime.GOOS == "windows" {
@@ -99,7 +97,7 @@ func (a *App) loadStore(dir string) error {
 		if e = json.Unmarshal(b, &state); e != nil {
 			return fmt.Errorf("无法读取本地历史（原文件未修改）：%w", e)
 		}
-		if len(state.Profiles) == 0 || len(state.Chats) == 0 {
+		if state.Profiles == nil || len(state.Chats) == 0 {
 			return errors.New("本地历史格式无效（原文件未修改）")
 		}
 		a.state = &state
@@ -117,6 +115,10 @@ func (a *App) loadStore(dir string) error {
 	// command is automatically replayed. The complete staged tool group is
 	// already present in History, including explicitly unknown outcomes.
 	for _, chat := range a.state.Chats {
+		if chat.Config.ProfileID == "" || a.profileLocked(chat.Config.ProfileID) == nil {
+			chat.Config.ProfileID = ""
+			chat.Config.Model = ""
+		}
 		if chat.InFlight {
 			text := "上次任务意外中断。已保留最近的本地检查点；继续前请核对工作区，不会自动重复执行操作。"
 			if len(chat.Recovery) > 0 {
@@ -213,6 +215,13 @@ func (a *App) resolveConfig(c Config) (Config, error) {
 		c.APIKey = a.vault[p.ID]
 	}
 	return cleanConfig(c)
+}
+func (a *App) resolveSettingsConfig(c Config) (Config, error) {
+	if c.ProfileID == "" && strings.TrimSpace(c.BaseURL) == "" {
+		c.Model = ""
+		return normalizeConfig(c), nil
+	}
+	return a.resolveConfig(c)
 }
 func (a *App) record(e Event) {
 	// Live streaming text stays in memory and is checkpointed at most twice
@@ -360,7 +369,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		if !decode(w, r, &cfg) {
 			return
 		}
-		c, e := a.resolveConfig(cfg)
+		c, e := a.resolveSettingsConfig(cfg)
 		if e != nil {
 			writeJSON(w, 400, map[string]string{"error": e.Error()})
 			return
@@ -443,9 +452,6 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			p.Models = nil
 		}
 		p.Name = name
-		if p.ID == "zhiyin" {
-			p.Name = "知音"
-		}
 		p.BaseURL = cc.BaseURL
 		if req.Clear {
 			p.KeyCipher = nil
@@ -461,9 +467,12 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			}
 		}
 		if chat != nil {
-			chat.Config.ProfileID = p.ID
-			if p.ID != "zhiyin" && len(p.Models) == 0 {
+			if chat.Config.ProfileID != p.ID || oldProfile.BaseURL != p.BaseURL {
 				chat.Config.Model = ""
+			}
+			chat.Config.ProfileID = p.ID
+			if chat.Config.Model == "" && len(p.Models) > 0 {
+				chat.Config.Model = p.Models[0].ID
 			}
 		}
 		if err := a.saveLocked(); err != nil {
@@ -476,6 +485,55 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			}
 			if chat != nil {
 				chat.Config = oldConfig
+			}
+			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
+			return
+		}
+		writeJSON(w, 200, a.publicLocked())
+	})
+	mux.HandleFunc("/api/profile/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID      string `json:"id"`
+			Confirm bool   `json:"confirm"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if !req.Confirm || a.busy || a.closing {
+			writeJSON(w, 409, map[string]string{"error": "请在空闲时确认删除连接"})
+			return
+		}
+		p := a.profileLocked(req.ID)
+		if p == nil {
+			writeJSON(w, 404, map[string]string{"error": "连接不存在"})
+			return
+		}
+		oldProfiles := a.state.Profiles
+		oldKey, hadKey := a.vault[p.ID]
+		next := make([]*Profile, 0, len(oldProfiles)-1)
+		for _, item := range oldProfiles {
+			if item.ID != req.ID {
+				next = append(next, item)
+			}
+		}
+		oldConfigs := make(map[*Chat]Config)
+		for _, chat := range a.state.Chats {
+			if chat.Config.ProfileID == req.ID {
+				oldConfigs[chat] = chat.Config
+				chat.Config.ProfileID, chat.Config.Model = "", ""
+			}
+		}
+		a.state.Profiles = next
+		delete(a.vault, p.ID)
+		if err := a.saveLocked(); err != nil {
+			a.state.Profiles = oldProfiles
+			if hadKey {
+				a.vault[p.ID] = oldKey
+			}
+			for chat, cfg := range oldConfigs {
+				chat.Config = cfg
 			}
 			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
 			return
