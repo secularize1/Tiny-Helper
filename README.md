@@ -1,6 +1,6 @@
 # Tiny Helper
 
-极轻量的 Windows 本地 Agent，接入任何兼容 OpenAI Chat Completions 的模型服务。内置文件查找、读取、精确编辑、Shell 与任务上下文管理，无插件、无额外规划模型。默认预设约 442 tokens（估算）。
+极轻量的 Windows 本地 Agent，接入任何兼容 OpenAI Chat Completions 的模型服务。内置文件查找、读取、精确编辑、Shell 与任务上下文管理，无插件、无额外规划模型。默认预设约 442 tokens（估算）。可收起任务工作台显示真实工具执行、已修改文件、上下文估算和服务端报告的用量；深浅主题及布局偏好本地保存。
 
 ## 使用
 

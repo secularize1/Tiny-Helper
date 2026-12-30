@@ -39,6 +39,7 @@ type DiskState struct {
 	Profiles []*Profile `json:"profiles"`
 	Chats    []*Chat    `json:"chats"`
 	Active   string     `json:"active"`
+	View     ViewPrefs  `json:"view"`
 }
 type PublicProfile struct {
 	ID       string      `json:"id"`
@@ -62,6 +63,7 @@ type PublicState struct {
 	Busy     bool            `json:"busy"`
 	RunID    string          `json:"runID,omitempty"`
 	UndoIDs  []string        `json:"undoIDs,omitempty"`
+	View     ViewPrefs       `json:"view"`
 }
 
 func defaultConfig() Config {
@@ -183,7 +185,7 @@ func (a *App) saveLocked() error {
 	return e
 }
 func (a *App) publicLocked() PublicState {
-	p := PublicState{Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID}
+	p := PublicState{Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID, View: normalizeViewPrefs(a.state.View)}
 	for _, r := range a.state.Profiles {
 		p.Profiles = append(p.Profiles, PublicProfile{r.ID, r.Name, r.BaseURL, a.vault[r.ID] != "", len(r.KeyCipher) > 0 && a.vault[r.ID] != "", r.Models})
 	}
