@@ -12,11 +12,11 @@
 
 [查看各版本 Releases](https://github.com/secularize1/Tiny-Helper/releases) ｜ [开发构建 ZIP（Actions）](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
 
-适用 Windows 10/11 x64。建议运行安装程序，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Tiny Helper`，注册开始菜单和 Windows 设置中的“已安装的应用”；无需管理员权限。安装时可选择默认工作区（优先已有的 D:\Documents\Tiny Helper，否则用户文档目录），卸载保留工作区和本地历史。便携 EXE 仍可直接运行，不需要解压或额外 DLL。WebView2Loader 和应用及第三方许可证均已嵌入 EXE（应用设置中可查看）。如果电脑缺少系统 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
+适用 Windows 10/11 x64。建议运行安装程序，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Tiny Helper`，注册开始菜单和 Windows 设置中的“已安装的应用”；无需管理员权限。安装时可选择默认工作区（优先已有的 D:\Documents\Tiny Helper，否则用户文档目录），卸载会移除程序、快捷方式、注册信息、应用缓存和更新残留，并明确询问是否一并清除本机历史、配置及保存的 API Key（选择“是”进行彻底清理，选择“否”便于重装）。工作区中的用户文件不会删除；仅安装器新建且仍为空的文件夹可由卸载器移除。便携 EXE 仍可直接运行，不需要解压或额外 DLL。WebView2Loader 和应用及第三方许可证均已嵌入 EXE（应用设置中可查看）。如果电脑缺少系统 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
 
 当前为便携开发版本，未进行正式代码签名；Windows 可能提示未知发布者。请确认下载来自本仓库，不要关闭系统安全保护。应用不要求预先安装 Go、Node.js、Python；如需 Agent 调用 Python、Blender、Git、FFmpeg 等外部程序，仍需安装相应程序。
 
-每个新版本在 Windows 自动测试及独立 EXE 启动验证通过后发布到 Releases。可选择下载 `SHA256SUMS.txt` 核验完整性。从 0.6.0 起可在「设置 → 应用 → 检查更新」手动检查并确认更新。程序从官方 GitHub Releases 下载并核验 SHA256，原位替换当前 EXE 后重启，历史与配置留在本机数据目录。若启动失败会尝试恢复旧版；不静默安装、不需要管理员权限。校验完整性并不等同于正式代码签名。首次从 0.5.x 升级需先退出旧版，再将下载的新 EXE 放到原位置。
+每个新版本在 Windows 自动测试及独立 EXE 启动验证通过后发布到 Releases。可选择下载 `SHA256SUMS.txt` 核验完整性。从 0.6.0 起可在「设置 → 应用 → 检查更新」手动检查并确认更新。程序从官方 GitHub Releases 下载并核验 SHA256，原位替换当前 EXE 后重启，历史与配置留在本机数据目录。若启动失败会尝试恢复旧版；不静默安装、不需要管理员权限。校验完整性并不等同于正式代码签名。首次从 0.5.x 升级需先退出旧版，再将下载的新 EXE 放到原位置。若已安装 0.6.1，请运行新的 0.6.2 Setup 覆盖安装一次，让 Windows 卸载程序也同步升级；仅原位更新 EXE 不会替换旧卸载程序。静默卸载默认保留历史和配置，显式 `/PURGEDATA=1` 才清除。仅清理应用自己管理的本地文件，发现无法确认的文件或重叠工作区会安全保留并提示；不会清除模型服务端的数据，也不会删除其他便携副本。
 
 ## 第一次使用
 
