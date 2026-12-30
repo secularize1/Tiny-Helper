@@ -8,7 +8,7 @@ const recoveryNotRun = "NOT RUN: this call was not started before the interrupti
 func recoveryLabel(a ToolArgs, key string) string {
 	detail := a.Path
 	if a.Op == "run" {
-		detail = a.Command
+		detail = toolDetail(a)
 	}
 	if key != "" {
 		detail = strings.ReplaceAll(detail, key, "[key]")

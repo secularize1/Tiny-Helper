@@ -11,7 +11,14 @@ import (
 )
 
 func shellCommand(ctx context.Context, command string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	return configureUnixGroup(exec.CommandContext(ctx, "/bin/sh", "-c", command))
+}
+
+func programCommand(ctx context.Context, program string, args []string) (*exec.Cmd, string) {
+	return configureUnixGroup(exec.CommandContext(ctx, program, args...)), ""
+}
+
+func configureUnixGroup(cmd *exec.Cmd) *exec.Cmd {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

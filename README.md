@@ -1,17 +1,89 @@
 # Tiny Helper
 
-极轻量的 Windows 本地 Agent，接入任何兼容 OpenAI Chat Completions 的模型服务。内置文件查找、读取、精确编辑、Shell 与任务上下文管理，无插件、无额外规划模型。默认预设约 597 tokens（估算），独立创建、编辑工具和原样读取降低参数歧义；缺少必需参数的文件修改不会执行，失败不标记完成，参数错误仅有限纠正；重复读取不存在的同一文件会暂停，写入可显式指定 final_newline 布尔值来控制末尾换行（省略时原样写入），并提供真实换行回执，最近一次失败的终端命令不会标记为已完成。Agent 明确本地操作系统和 Shell；已批准的命令可继承无认证信息的环境代理配置，不传递含凭据的代理 URL。上下文按完整对话和工具组压缩，优先保留当前任务与最新工具结果；单次任务中依据服务端报告的 prompt tokens 单向修正预算，明确上下文超限时最多缩减后重试一次，不额外请求摘要模型，不降低设定输出上限。可收起任务工作台显示真实工具执行、已修改文件、上下文估算和服务端报告的用量；深浅主题及布局偏好本地保存。Ctrl+K 快速导航搜索本地历史或命令，Ctrl+P 引用文件，Ctrl+Shift+N 新建对话；点击标题可重命名，复用上一条任务仅填入草稿，不会自动执行。
+**一个轻量的 Windows 本地 Agent。** 将兼容 OpenAI Chat Completions 的模型接入自己的电脑，让它查找、读取、编辑文件，执行程序和终端命令，查看实际运行结果。便携压缩包约 4 MB（不含模型与 WebView2）；无需安装插件、Python 或 Node.js 来启动应用。
 
-## 使用
+[![Windows build](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml/badge.svg)](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
 
-打开 Windows x64 便携包，选择连接（默认知音）和模型，配置自己的 API Key。Agent 模式选择本地工作目录；可搜索并引用具体文件，仅在发送时加入相对路径，按需读取；也可以使用纯对话。文件内容只发送至指定的模型 API。交互默认逐次确认外部命令，文件权限与上下文预算可调。成功的文件写入与修改有本地差异审查和任务汇总，终端命令中的变化不计入。最近一次已有文件修改可由用户确认撤销（仅本次应用会话，最多 12 项/8 MiB 内存备份，已变更文件拒绝覆盖，不删除新建文件或回滚终端命令）。历史和加密凭据留在本地；Shell 按用户权限运行，不是 OS 沙箱。命令输出实时显示；Windows 命令及其子进程由独立 Job Object 管理，停止任务或命令结束时清理，不适合启动常驻服务。意外退出后保留工具检查点，区分已完成、结果未知和未执行的操作，由用户选择继续，不自动重放。同一数据目录只能运行一个实例，异常退出后系统自动释放锁。
+## 下载与启动
 
-## 构建
+适用 Windows 10/11 x64。当前是便携开发版本，不需要传统安装程序，未进行正式代码签名。
 
-Windows 10/11 x64，系统已安装 WebView2 Evergreen Runtime。
+1. **[打开 Windows 自动构建页面](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)**，登录 GitHub。
+2. 进入最近一次绿色成功的构建，在页面底部 **Artifacts** 下载 `Tiny-Helper-Windows-x64`。构建产物会过期，以最新成功构建为准。
+3. 解压 ZIP 到普通文件夹，确保 `TinyHelper.exe` 和随包提供的 `WebView2Loader.dll` 保留在同一目录。
+4. 双击 `TinyHelper.exe` 启动。不要直接在压缩包内运行。如果电脑缺少 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
+
+开发包可能被 Windows 提示为未知发布者。请确认下载来源，不要关闭系统安全保护。应用不要求用户预先安装 Go、Node.js、Python；但如果要让 Agent 调用 Python、Blender、Git、FFmpeg 等外部程序，需要在电脑上安装相应程序。
+
+> 如果找不到下载入口，参见 [GitHub 构建产物下载说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。
+
+## 第一次使用
+
+1. 打开左下角 **设置 → 模型连接**。可选择预设连接「知音」，也可以点击添加连接，填写你有权访问的 OpenAI-compatible Base URL（例如 `http://127.0.0.1:8080/v1` 或远程 HTTPS 地址）与 API Key。不要将密钥写进仓库或聊天内容。
+2. 点击 **读取模型**，然后在输入框下方选择模型。无法读取列表时，可以手动添加模型 ID。预设连接不代表免费、无限或无需授权的模型服务。
+3. 选择 **Agent** 模式，再点击 **工作区**，选择本地项目文件夹。单纯问答可以切换到 **纯对话**；不支持原生工具调用的模型可以尝试 **兼容工具** 模式。
+4. 输入任务并发送。默认外部命令逐次确认；修改文件时会显示实际差异，并遵循文件修改设置。
+
+建议第一次用一个空的临时文件夹试运行。例如：
+
+> 创建 hello.txt，内容为 Hello Tiny Helper，然后重新读取，确认文件内容。不要运行终端命令。
+
+也可以让 Agent 编写 Python 脚本、执行测试，或在已安装 Blender 的电脑上生成模型。外部命令须经过你的审批，先检查脚本和参数，不要批准不熟悉的操作。
+
+## 主要能力
+
+- **原生桌面界面**：历史对话、Markdown、推理过程（仅显示 API 实际返回的内容）、模型与四档推理强度选择，深浅主题。
+- **真实本地工具**：查找文件、按行读取、原样写入、精确替换；可明确控制文件末尾换行。结构化程序调用将参数作为字面值传递，避免常见引号和空格问题；传统 Shell 模式依然可用于管道与重定向。
+- **可核验任务工作台**：实时显示工具状态、文件变更和实际报告的 token 用量。失败的修改和终端操作不会被标记为已完成；意外退出时记录工具检查点，不自动重放。
+- **小模型适配**：默认 Agent 预设约 720 tokens（估算，不含任务与历史），精简工具契约和上下文管理，优先保留当前任务与最近结果，基于服务端报告修正估算预算。不额外请求摘要模型。
+- **文件引用与快捷键**：仅在发送时传入所选的相对路径，按需读取文件；`Ctrl+K` 搜索历史或命令，`Ctrl+P` 引用文件，`Ctrl+Shift+N` 新建对话。
+
+## 权限与数据
+
+- 文件工具只处理选定工作区范围内允许的普通文件；Shell 和程序调用以当前用户权限执行，**不是 OS 沙箱**。每次外部程序或命令需审批，可明确允许在同一对话、工作区、连接中重复同一调用。
+- 文件变更差异会显示在本地。现有文件的最近一次修改在本次应用会话内可以确认撤销（最多 12 项、8 MiB 内存备份；已发生其他修改的文件不覆盖）。不承诺撤销新建文件或外部程序产生的变更。
+- 历史和配置留在本机 `%LOCALAPPDATA%\TinyHelper`；Windows API Key 使用系统 DPAPI 加密保存。模型请求及需要读取的工作区内容仍会发送到你选择的模型 API。
+- Windows 终端任务使用 Job Object 管理子进程，取消或任务结束时清理，不适合启动常驻服务。一个数据目录同一时间只允许一个实例运行。
+- 终端网络请求可继承不含认证信息的环境代理。只有你批准的命令才执行；这不等于内置通用搜索引擎。
+
+## 常见问题
+
+| 问题 | 处理方式 |
+| --- | --- |
+| 看不到可执行文件 | 从上方 Actions 构建产物下载 ZIP，而不是仓库源码 ZIP。 |
+| 应用无法启动或界面空白 | 确认 Windows x64、WebView2 Evergreen Runtime、DLL 与 EXE 同目录。 |
+| 无法连接模型或读取列表 | 核对 Base URL、API Key、服务是否在线及模型 ID；远程连接使用 HTTPS。 |
+| 任务无法操作文件 | 检查是否处于 Agent 或兼容工具模式、是否选择正确的工作区、模型是否支持工具调用。 |
+| 无法调用外部程序 | 确认已安装且程序在 PATH 中，或使用明确的可执行文件路径；Windows 批处理脚本请使用 Shell 模式。 |
+
+## 开发者构建
+
+需要 Windows x64、WebView2 Runtime、Go（`go.mod` 指定最低版本；CI 使用 workflow 中的固定版本）。
 
 ```powershell
+git clone https://github.com/secularize1/Tiny-Helper.git
+cd Tiny-Helper
 .\build.ps1
 ```
 
-脚本运行测试，然后在 `dist/` 下生成 Windows 便携 ZIP。GitHub Actions 自动构建的产物可在 Actions 页面下载。运行时无需 Go、Python、Node.js 或插件。开发者可使用 `benchmarks/tiny_eval.py` 对本机模型服务运行真实磁盘/终端任务，对比不同 Tiny Helper 版本的实际通过率、假完成、工具失败、请求数、耗时与报告的 token 用量；只写临时工作区，不随应用打包。
+构建脚本会先运行 Go 测试，再生成 `dist/Tiny-Helper-Windows-x64.zip`。源码中的 `index.html` 与 Markdown 渲染器嵌入可执行文件，不需要另行启动网页服务。
+
+### 仓库结构
+
+- `main.go`、`context_budget.go`、`agent_helpers.go`：模型请求、任务循环与上下文预算。
+- `workspace.go`、`tool_contract.go`、`command_*.go`：本地文件工具、参数校验和程序执行。
+- `index.html`、`desktop_windows.go`：桌面界面与 Windows WebView2 入口。
+- `build.ps1`、`.github/workflows/windows.yml`：本地构建和自动打包；`*_test.go` 与 `browser-test.js` 用于回归测试。
+- `benchmarks/tiny_eval.py`：真实模型任务评估，不随应用打包。
+
+### Benchmark
+
+[benchmarks/tiny_eval.py](benchmarks/tiny_eval.py) 是开发者评估脚本，不是应用运行时依赖。它需要本地兼容模型服务和 Python 3；在临时工作区执行实际任务，按磁盘字节、回读及终端输出验收，比对通过率、假完成、工具失败、请求数、耗时与报告的 token。可以固定模型权重、服务设置和随机任务种子，对比不同 Tiny Helper 版本。实际小样本测试不等同于官方通用模型排行榜。
+
+```bash
+python3 benchmarks/tiny_eval.py --binary old=/path/old --binary new=/path/new \
+  --base-url http://127.0.0.1:8080/v1 --model MODEL --repeats 3 \
+  --tasks edit,create,terminal --results results.jsonl
+```
+
+上例适合开发者本地/Linux 测试环境。评估结果、模型权重及构建输出不必提交仓库。

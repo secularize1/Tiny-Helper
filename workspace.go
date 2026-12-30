@@ -46,6 +46,8 @@ type ToolArgs struct {
 	Old          string       `json:"old"`
 	New          string       `json:"new"`
 	Command      string       `json:"command"`
+	Program      string       `json:"program,omitempty"`
+	Args         []string     `json:"args,omitempty"`
 }
 type Approve func(string, string, string) bool
 
@@ -639,9 +641,18 @@ func powerShellPath() string {
 	return "powershell.exe"
 }
 func (w *Workspace) run(ctx context.Context, command string, progress func(string)) (string, error) {
+	return w.runInvocation(ctx, ToolArgs{Command: command}, "", progress)
+}
+func (w *Workspace) runInvocation(ctx context.Context, a ToolArgs, resolved string, progress func(string)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
-	cmd := shellCommand(ctx, command)
+	var cmd *exec.Cmd
+	payload := a.Command
+	if a.Program != "" {
+		cmd, payload = programCommand(ctx, resolved, a.Args)
+	} else {
+		cmd = shellCommand(ctx, a.Command)
+	}
 	cmd.Dir = w.root
 	cmd.Env = minimalEnv()
 	cmd.WaitDelay = 2 * time.Second
@@ -650,7 +661,7 @@ func (w *Workspace) run(ctx context.Context, command string, progress func(strin
 	cmd.Stdout = &out
 	stderr := stderrOutput{target: &out}
 	cmd.Stderr = &stderr
-	cleanup, e := startContained(ctx, cmd, command)
+	cleanup, e := startContained(ctx, cmd, payload)
 	if e != nil {
 		return out.String(), e
 	}
@@ -688,6 +699,9 @@ func (w *Workspace) run(ctx context.Context, command string, progress func(strin
 func toolDetail(a ToolArgs) string {
 	switch a.Op {
 	case "run":
+		if a.Program != "" {
+			return programDetail(a.Program, a.Args)
+		}
 		return a.Command
 	case "read":
 		return fmt.Sprintf("%s · lines %d–%d", a.Path, a.Start, a.End)
@@ -748,15 +762,41 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 		return "ERROR: cancelled"
 	}
 	if a.Op == "run" {
-		if strings.TrimSpace(a.Command) == "" || len(a.Command) > 12000 {
-			return "ERROR: invalid command"
+		var out string
+		var e error
+		if a.Program != "" || a.Args != nil {
+			if err := validateProgramArgs(a); err != nil {
+				return "ERROR: " + err.Error()
+			}
+			program, info, err := resolveProgram(w.root, a.Program)
+			if err != nil {
+				return "ERROR: " + err.Error()
+			}
+			if !approve("run_program", w.root, programDetail(program, a.Args)) {
+				return "DENIED: program not approved"
+			}
+			resolved, updated, err := resolveProgram(w.root, a.Program)
+			if err != nil || !sameResolvedProgram(program, resolved, info, updated) {
+				return "ERROR: executable changed while awaiting approval"
+			}
+			out, e = w.runInvocation(ctx, a, resolved, progress)
+		} else {
+			if strings.TrimSpace(a.Command) == "" || len(a.Command) > 12000 {
+				return "ERROR: invalid command"
+			}
+			if !approve("run", w.root, a.Command) {
+				return "DENIED: command not approved"
+			}
+			out, e = w.run(ctx, a.Command, progress)
 		}
-		if !approve("run", w.root, a.Command) {
-			return "DENIED: command not approved"
-		}
-		out, e := w.run(ctx, a.Command, progress)
 		if e != nil {
 			out = "ERROR: " + e.Error() + "\n" + out
+			// Never guess how to split a literal argument. On failure,
+			// explain the common mistake so the model can make a new,
+			// separately approved call rather than silently re-executing.
+			if a.Program != "" && len(a.Args) == 1 && strings.HasPrefix(a.Args[0], "-") && strings.ContainsAny(a.Args[0], " \t") {
+				out += "\nHint: run_program arguments are literal. Pass options and values as separate array elements; do not put a whole command line in one string."
+			}
 		}
 		return capText(out, w.maxChars)
 	}

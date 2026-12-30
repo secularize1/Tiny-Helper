@@ -20,6 +20,15 @@ func decodeNativeCall(call Call) (ToolArgs, error) {
 		return decodeToolArgs([]byte(call.Function.Arguments), "edit")
 	case "write_file":
 		return decodeToolArgs([]byte(call.Function.Arguments), "write")
+	case "run_program":
+		a, e := decodeToolArgs([]byte(call.Function.Arguments), "run")
+		if e != nil {
+			return a, e
+		}
+		if a.Program == "" {
+			return a, errors.New("run_program requires program and args")
+		}
+		return a, nil
 	default:
 		return ToolArgs{}, errors.New("unknown workspace function")
 	}
@@ -51,8 +60,33 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 	pairOK := func(m map[string]json.RawMessage, old string) bool {
 		return hasString(m, "old") && old != "" && hasString(m, "new")
 	}
+	_, programPresent := fields["program"]
+	_, argsPresent := fields["args"]
+	if (programPresent || argsPresent) && a.Op != "run" {
+		return a, errors.New("program and args are for run_program only")
+	}
 	switch a.Op {
-	case "list", "glob", "read", "search", "run":
+	case "run":
+		if programPresent || argsPresent {
+			var args []json.RawMessage
+			if !hasString(fields, "program") || !argsPresent || json.Unmarshal(fields["args"], &args) != nil || args == nil || a.Args == nil {
+				return a, errors.New("run_program requires a program string and args array")
+			}
+			for _, raw := range args {
+				if len(raw) == 0 || raw[0] != '"' {
+					return a, errors.New("every program argument must be a string")
+				}
+			}
+			if _, present := fields["command"]; present {
+				return a, errors.New("literal program and shell command cannot be mixed")
+			}
+			return a, validateProgramArgs(a)
+		}
+		if !hasString(fields, "command") || strings.TrimSpace(a.Command) == "" {
+			return a, errors.New("run requires command or program,args")
+		}
+		return a, nil
+	case "list", "glob", "read", "search":
 		return a, nil
 	case "write":
 		if strings.TrimSpace(a.Path) == "" || !hasString(fields, "text") {

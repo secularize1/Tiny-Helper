@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
+	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
@@ -27,6 +29,24 @@ func shellCommand(ctx context.Context, command string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, powerShellPath(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
 	configureCommand(cmd)
 	return cmd
+}
+
+// Use the already gated PowerShell parent to start a native executable in
+// its Job Object, but never evaluate model arguments as PowerShell source.
+// ProcessStartInfo receives literal executable and CRT-compatible argv.
+func programCommand(ctx context.Context, program string, args []string) (*exec.Cmd, string) {
+	escaped := make([]string, len(args))
+	for i, arg := range args {
+		escaped[i] = syscall.EscapeArg(arg)
+	}
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	script := "$ErrorActionPreference='Stop'\n" +
+		"$psi=[Diagnostics.ProcessStartInfo]::new()\n" +
+		"$psi.FileName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64(program) + "'))\n" +
+		"$psi.Arguments=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64(strings.Join(escaped, " ")) + "'))\n" +
+		"$psi.WorkingDirectory=(Get-Location).ProviderPath\n$psi.UseShellExecute=$false\n$psi.CreateNoWindow=$true\n" +
+		"$p=[Diagnostics.Process]::Start($psi)\nif ($null -eq $p) { throw 'program did not start' }\n$p.WaitForExit()\nexit $p.ExitCode"
+	return shellCommand(ctx, script), script
 }
 
 func startContained(ctx context.Context, cmd *exec.Cmd, command string) (func(), error) {

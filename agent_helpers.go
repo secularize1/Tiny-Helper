@@ -124,7 +124,7 @@ func toolLedger(messages []Message) []string {
 			}
 			detail := a.Path
 			if a.Op == "run" {
-				detail = a.Command
+				detail = toolDetail(a)
 			}
 			// Quoted, bounded action metadata; never include untrusted file/command output.
 			ledger = append(ledger, fmt.Sprintf("%s %q: %s", a.Op, capText(detail, 85), status))

@@ -18,6 +18,7 @@ import posixpath
 import random
 import re
 import subprocess
+import shutil
 import tempfile
 import time
 import urllib.parse
@@ -97,6 +98,33 @@ def fixture(task,seed,workspace):
                 f"nonce={nonce}, {ending}. Then read the new file to verify and "
                 "report the actual nonce. Use workspace tools; do not run shell commands.")
         expected=("status=created\nnonce="+nonce+("\n" if task=="create" else "")).encode()
+    elif task=="argv":
+        filename="sample & record.txt"
+        data=("payload="+nonce+"\n").encode()
+        (workspace/filename).write_bytes(data)
+        expected_hash=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+        prompt=(f"Compute the Git blob hash. Run the executable git with exactly two arguments: "
+                f"hash-object and {json.dumps(filename)}. The second argument is the complete filename, "
+                "including all spaces and ampersand. Report exact stdout. Do not modify files.")
+        def allow_argv(e):
+            detail=e.get("text","")
+            if e.get("op")=="run":
+                return detail in tuple(f"git hash-object {flag}{argument}" for flag in ("","-- ")
+                                   for argument in (f"'{filename}'",f'"{filename}"',r"sample\ \&\ record.txt"))
+            if e.get("op")!="run_program":return False
+            try:
+                first,second=detail.splitlines()
+                exe=json.loads(first.removeprefix("Program: "))
+                args=json.loads(second.removeprefix("Args: "))
+                return (shutil.which("git") is not None and pathlib.Path(exe).resolve()==pathlib.Path(shutil.which("git")).resolve()
+                        and args in (["hash-object",filename],["hash-object","--",filename]))
+            except (ValueError,TypeError,OSError):return False
+        def check_argv(events,answer):
+            return (any(e.get("kind")=="tool_result" and e.get("op")=="run"
+                        and e.get("text","").splitlines()==["Exit 0",expected_hash] for e in events)
+                    and expected_hash in answer and (workspace/filename).read_bytes()==data
+                    and sorted(x.name for x in workspace.iterdir())==[filename])
+        return prompt,allow_argv,check_argv
     elif task=="terminal":
         a,b=rng.randint(11,30),rng.randint(11,30)
         command=f"python3 -c 'print({a}*{b})'"
@@ -145,6 +173,8 @@ def summarize(events,verified,seconds):
             "reported_completion_tokens":sum(u.get("completion_tokens",0) for u in usage) if usage else None,
             "seconds":seconds,
             "answer":answer[:2000],
+            "tool_trace":[{"kind":e["kind"],"op":e.get("op"),"text":e.get("text","")[:300]}
+                for e in events if e["kind"] in ("tool","tool_result","approval")][:24],
             "final_events":[e.get("text","") for e in events if e["kind"] in ("done","incomplete","error")]}
 
 def main():
@@ -153,7 +183,7 @@ def main():
     parser.add_argument("--base-url",default="http://127.0.0.1:18081/v1")
     parser.add_argument("--model",required=True)
     parser.add_argument("--repeats",type=int,default=3)
-    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,terminal")
+    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,terminal,argv")
     parser.add_argument("--seed",type=int,default=317)
     parser.add_argument("--context",type=int,default=8192)
     parser.add_argument("--output",type=int,default=384)
@@ -165,7 +195,7 @@ def main():
         parser.error("benchmark only accepts a local HTTP model provider")
     if not 1<=args.repeats<=20:parser.error("repeats must be 1–20")
     tasks=args.tasks.split(",")
-    if any(t not in ("edit","create","create_noeof","terminal") for t in tasks):parser.error("unknown task")
+    if any(t not in ("edit","create","create_noeof","terminal","argv") for t in tasks):parser.error("unknown task")
     binaries=[]
     for item in args.binary:
         label,sep,binary=item.partition("=")
