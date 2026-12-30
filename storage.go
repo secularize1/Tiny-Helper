@@ -32,6 +32,8 @@ type Chat struct {
 	Project  string    `json:"project,omitempty"`
 	Provider string    `json:"provider,omitempty"`
 	Mode     string    `json:"mode,omitempty"`
+	InFlight bool      `json:"inFlight,omitempty"`
+	Recovery []string  `json:"recovery,omitempty"`
 }
 type DiskState struct {
 	Profiles []*Profile `json:"profiles"`
@@ -105,6 +107,20 @@ func (a *App) loadStore(dir string) error {
 			if key, err := unprotectKey(p.KeyCipher); err == nil {
 				a.vault[p.ID] = key
 			}
+		}
+	}
+	// A process exit can leave a durable checkpoint marked in-flight. No
+	// command is automatically replayed. The complete staged tool group is
+	// already present in History, including explicitly unknown outcomes.
+	for _, chat := range a.state.Chats {
+		if chat.InFlight {
+			text := "上次任务意外中断。已保留最近的本地检查点；继续前请核对工作区，不会自动重复执行操作。"
+			if len(chat.Recovery) > 0 {
+				text += "\n" + strings.Join(chat.Recovery, "\n")
+			}
+			chat.Events = append(chat.Events, Event{Kind: "recovery", Text: text})
+			chat.InFlight = false
+			chat.Recovery = nil
 		}
 	}
 	if a.chatLocked(a.state.Active) == nil {

@@ -121,6 +121,10 @@ func toolLedger(messages []Message) []string {
 			status := "result"
 			if strings.HasPrefix(first, "OK:") || strings.HasPrefix(first, "Exit 0") {
 				status = "ok"
+			} else if strings.HasPrefix(first, "UNKNOWN:") {
+				status = "unknown; verify before retry"
+			} else if strings.HasPrefix(first, "NOT RUN:") {
+				status = "not run"
 			} else if strings.HasPrefix(first, "ERROR") {
 				status = "error"
 			} else if strings.HasPrefix(first, "DENIED") {
@@ -154,10 +158,10 @@ func trimOldTurns(messages []Message) []Message {
 	}
 	return messages
 }
-func (a *App) checkpoint(history, current []Message, final bool) {
+func (a *App) checkpoint(history, current []Message, final bool, recovery ...string) error {
 	snapshot := append([]Message{}, current...)
 	if len(snapshot) == 0 {
-		return
+		return nil
 	}
 	last := snapshot[len(snapshot)-1]
 	if last.Role != "assistant" || len(last.ToolCalls) > 0 {
@@ -167,9 +171,18 @@ func (a *App) checkpoint(history, current []Message, final bool) {
 	defer a.mu.Unlock()
 	a.history = trimOldTurns(append(append([]Message{}, history...), snapshot...))
 	a.syncChatLocked()
+	if chat := a.activeLocked(); chat != nil {
+		chat.InFlight = !final
+		chat.Recovery = append([]string(nil), recovery...)
+		if final {
+			chat.Recovery = nil
+		}
+	}
 	if e := a.saveLocked(); e != nil {
 		a.storageError = e.Error()
+		return e
 	}
+	return nil
 }
 
 type Decision struct {
