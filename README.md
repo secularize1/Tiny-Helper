@@ -1,0 +1,17 @@
+# Tiny Helper
+
+极轻量的 Windows 本地 Agent，接入任何兼容 OpenAI Chat Completions 的模型服务。内置文件查找、读取、精确编辑、Shell 与任务上下文管理，无插件、无额外规划模型。默认预设约 442 tokens（估算）。
+
+## 使用
+
+打开 Windows x64 便携包，选择连接（默认知音）和模型，配置自己的 API Key。Agent 模式选择本地工作目录；也可以使用纯对话。文件内容只发送至指定的模型 API。交互默认逐次确认外部命令，文件权限与上下文预算可调。历史和加密凭据留在本地；Shell 按用户权限运行，不是 OS 沙箱。
+
+## 构建
+
+Windows 10/11 x64，系统已安装 WebView2 Evergreen Runtime。
+
+```powershell
+.\build.ps1
+```
+
+脚本运行测试，然后在 `dist/` 下生成 Windows 便携 ZIP。GitHub Actions 自动构建的产物可在 Actions 页面下载。运行时无需 Go、Python、Node.js 或插件。
