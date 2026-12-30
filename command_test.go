@@ -78,3 +78,14 @@ func TestLiveProgressNotPersisted(t *testing.T) {
 		t.Fatalf("unexpected persisted events: %#v", events)
 	}
 }
+
+func TestCommandNonzeroExit(t *testing.T) {
+	w, err := newWorkspace(t.TempDir(), 1000, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := w.run(context.Background(), "exit 7", nil)
+	if err == nil || strings.HasPrefix(out, "Exit 0") {
+		t.Fatalf("failed command reported success: %v %q", err, out)
+	}
+}

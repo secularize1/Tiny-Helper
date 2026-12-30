@@ -18,7 +18,7 @@ import (
 // The shell waits for a one-line gate before evaluating the approved script.
 // This prevents it from starting user commands before assignment to the job.
 func shellCommand(ctx context.Context, command string) *exec.Cmd {
-	script := "if ([Console]::ReadLine() -ne 'tiny-start') { exit 1 }\n[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n$source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadToEnd()))\n& ([ScriptBlock]::Create($source))\nif (-not $?) { exit 1 }"
+	script := "if ([Console]::ReadLine() -ne 'tiny-start') { exit 1 }\n[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\ntry { $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); $code = [ScriptBlock]::Create($source) } catch { Write-Error $_; exit 1 }\n& $code\nif (-not $?) { exit 1 }"
 	u := utf16.Encode([]rune(script))
 	b := make([]byte, len(u)*2)
 	for i, v := range u {
