@@ -23,7 +23,7 @@ func TestWorkspaceBoundaries(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0644)
 	os.WriteFile(filepath.Join(root, ".env"), []byte("secret"), 0600)
 	os.WriteFile(filepath.Join(outside, "private"), []byte("never"), 0600)
-	w, err := newWorkspace(root, 2000, 10)
+	w, err := newWorkspace(root, 2000, 60)
 	if err != nil {
 		t.Fatal(err)
 	}

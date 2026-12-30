@@ -555,7 +555,7 @@ func (l *limitedOutput) String() string {
 	return s
 }
 func minimalEnv() []string {
-	allow := map[string]bool{"PATH": true, "HOME": true, "USERPROFILE": true, "SYSTEMROOT": true, "WINDIR": true, "COMSPEC": true, "PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "LOCALAPPDATA": true, "APPDATA": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "GOPATH": true, "GOROOT": true}
+	allow := map[string]bool{"PATH": true, "HOME": true, "USERPROFILE": true, "SYSTEMROOT": true, "WINDIR": true, "COMSPEC": true, "PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "LOCALAPPDATA": true, "APPDATA": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "GOPATH": true, "GOROOT": true, "HOMEDRIVE": true, "HOMEPATH": true, "USERNAME": true, "USERDOMAIN": true, "PROCESSOR_ARCHITECTURE": true, "NUMBER_OF_PROCESSORS": true, "PSMODULEPATH": true}
 	var out []string
 	for _, entry := range os.Environ() {
 		k, _, _ := strings.Cut(entry, "=")
@@ -565,12 +565,31 @@ func minimalEnv() []string {
 	}
 	return out
 }
+
+// Prefer a normally installed modern PowerShell. The Windows fallback uses
+// the system directory, not a possibly shadowed executable in the workspace.
+func powerShellPath() string {
+	for _, p := range []string{
+		filepath.Join(os.Getenv("ProgramFiles"), "PowerShell", "7", "pwsh.exe"),
+		filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+	} {
+		if filepath.IsAbs(p) {
+			if info, e := os.Stat(p); e == nil && info.Mode().IsRegular() {
+				return p
+			}
+		}
+	}
+	if p, e := exec.LookPath("pwsh.exe"); e == nil && filepath.IsAbs(p) {
+		return p
+	}
+	return "powershell.exe"
+}
 func (w *Workspace) run(ctx context.Context, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command)
+		cmd = exec.CommandContext(ctx, powerShellPath(), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command)
 	} else {
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	}
