@@ -1,4 +1,4 @@
-param([switch]$SmokeTest)
+param([switch]$SmokeTest, [string]$InstallerCompiler = "")
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if (-not $IsWindows) {
@@ -66,11 +66,33 @@ if ($SmokeTest) {
 Copy-Item $exe $out -Force
 Copy-Item -Recurse -Force (Join-Path $PSScriptRoot 'licenses') $out
 Copy-Item (Join-Path $PSScriptRoot 'README.md') $out -Force
+Copy-Item (Join-Path $PSScriptRoot 'LICENSE') $out -Force
 $zip = Join-Path $PSScriptRoot 'dist\Tiny-Helper-Windows-x64.zip'
-Compress-Archive -Path (Join-Path $out 'TinyHelper.exe'),(Join-Path $out 'licenses'),(Join-Path $out 'README.md') -DestinationPath $zip -Force
+Compress-Archive -Path (Join-Path $out 'TinyHelper.exe'),(Join-Path $out 'licenses'),(Join-Path $out 'README.md'),(Join-Path $out 'LICENSE') -DestinationPath $zip -Force
 $match = [regex]::Match((Get-Content -Raw (Join-Path $PSScriptRoot 'main.go')), '(?m)^const version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$')
 if (-not $match.Success) { throw 'Invalid app version' }
-Set-Content -Path (Join-Path $release 'version.txt') -Value $match.Groups[1].Value -Encoding ascii
+$version = $match.Groups[1].Value
+Set-Content -Path (Join-Path $release 'version.txt') -Value $version -Encoding ascii
 $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
-Set-Content -Path (Join-Path $release 'SHA256SUMS.txt') -Value "$hash  TinyHelper.exe" -Encoding ascii
+$hashLines = @("$hash  TinyHelper.exe")
+if ($InstallerCompiler) {
+    if (-not (Test-Path -LiteralPath $InstallerCompiler -PathType Leaf)) { throw 'Inno Setup compiler not found' }
+    # Derive the installation notice from the one maintained README section,
+    # retaining the full, unmodified MIT license as a distinct source file.
+    $readme = Get-Content -Raw (Join-Path $PSScriptRoot 'README.md') -Encoding utf8
+    $risk = [regex]::Match($readme, '(?ms)^## 安全与免责声明\r?\n(.*?)(?=^## |\z)')
+    if (-not $risk.Success) { throw 'Missing safety notice' }
+    $licenseText = Get-Content -Raw (Join-Path $PSScriptRoot 'LICENSE') -Encoding utf8
+    Set-Content -Path (Join-Path $PSScriptRoot 'dist\installer-notice.txt') -Value ($licenseText + "`r`n`r`n安全与免责声明 / Safety notice`r`n" + $risk.Groups[1].Value.Trim()) -Encoding utf8BOM
+    & $InstallerCompiler "/DAppVersion=$version" (Join-Path $PSScriptRoot 'installer\TinyHelper.iss')
+    if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+    $setup = Join-Path $release 'TinyHelper-Setup.exe'
+    if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Installer artifact missing' }
+    $hashLines += "$((Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant())  TinyHelper-Setup.exe"
+    if ($SmokeTest) {
+        & (Join-Path $PSScriptRoot 'installer\test-install.ps1') -Setup $setup -Version $version
+        if ($LASTEXITCODE -ne 0) { throw 'Installer smoke test failed' }
+    }
+}
+Set-Content -Path (Join-Path $release 'SHA256SUMS.txt') -Value $hashLines -Encoding ascii
 Write-Host "Built $exe and $zip"

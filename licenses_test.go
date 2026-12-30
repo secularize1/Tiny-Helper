@@ -14,6 +14,10 @@ func TestEmbeddedLicenseBundle(t *testing.T) {
 		t.Fatalf("expected the current 12 notices: %v, %v", entries, err)
 	}
 	bundle := licenseBundle()
+	own, err := licenseFiles.ReadFile("LICENSE")
+	if err != nil || !strings.Contains(bundle, string(own)) || !strings.Contains(bundle, "Tiny Helper (MIT)") {
+		t.Fatal("own MIT license missing")
+	}
 	for _, name := range entries {
 		body, err := licenseFiles.ReadFile(name)
 		if err != nil || !strings.Contains(bundle, string(body)) || !strings.Contains(bundle, "===== "+strings.TrimPrefix(name, "licenses/")+" =====") {

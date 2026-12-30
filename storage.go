@@ -67,7 +67,7 @@ type PublicState struct {
 }
 
 func defaultConfig() Config {
-	return Config{ProfileID: "zhiyin", Model: "qwen35", Reasoning: "light", Context: 16384, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native"}
+	return Config{Workspace: installedWorkspace(), ProfileID: "zhiyin", Model: "qwen35", Reasoning: "light", Context: 16384, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native"}
 }
 func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
 func newState() *DiskState {
@@ -130,6 +130,7 @@ func (a *App) loadStore(dir string) error {
 	if a.chatLocked(a.state.Active) == nil {
 		a.state.Active = a.state.Chats[0].ID
 	}
+	seedInstallWorkspace(a.activeLocked(), installedWorkspace())
 	a.loadChatLocked(a.state.Active)
 	return a.saveLocked()
 }
@@ -260,6 +261,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			cfg = safeConfig(c.Config)
 		}
 		chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: cfg, Events: []Event{}}
+		seedInstallWorkspace(chat, installedWorkspace())
 		a.state.Chats = append(a.state.Chats, chat)
 		a.loadChatLocked(chat.ID)
 		a.saveResponse(w)

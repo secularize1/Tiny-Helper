@@ -19,6 +19,8 @@ import (
 func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	releasePresence := installerPresence()
+	defer releasePresence()
 	// The single-file app must not pick up an unrelated WebView2Loader DLL
 	// from PATH, the download folder or the current working directory.
 	// Restrict process-wide implicit DLL lookup to the trusted system folder;
@@ -81,6 +83,11 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		return errors.New("无法初始化桌面窗口。请确认已安装 Microsoft WebView2 Runtime（无需打开 Edge 浏览器）。")
 	}
 	defer w.Destroy()
+	if !smoke {
+		if err := syncInstalledDisplayVersion(); err != nil {
+			fmt.Println(err)
+		}
+	}
 	dialogOwner.Store(uintptr(w.Window()))
 	defer dialogOwner.Store(0)
 	installDPIResize(uintptr(w.Window()))

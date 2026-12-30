@@ -6,11 +6,13 @@
 
 ## 下载与启动
 
-**[⬇ 下载最新 Windows x64 版 · TinyHelper.exe](https://github.com/secularize1/Tiny-Helper/releases/latest/download/TinyHelper.exe)**
+**[⬇ 下载最新版 Windows 安装程序 · TinyHelper-Setup.exe](https://github.com/secularize1/Tiny-Helper/releases/latest/download/TinyHelper-Setup.exe)**
+
+[便携单文件 EXE（免安装）](https://github.com/secularize1/Tiny-Helper/releases/latest/download/TinyHelper.exe)
 
 [查看各版本 Releases](https://github.com/secularize1/Tiny-Helper/releases) ｜ [开发构建 ZIP（Actions）](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
 
-适用 Windows 10/11 x64。下载 EXE 后双击运行，不需要解压、额外的 DLL 或传统安装程序。WebView2Loader 和第三方许可证均已嵌入 EXE（许可证可在应用设置中查看）。如果电脑缺少系统 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
+适用 Windows 10/11 x64。建议运行安装程序，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Tiny Helper`，注册开始菜单和 Windows 设置中的“已安装的应用”；无需管理员权限。安装时可选择默认工作区（优先已有的 D:\Documents\Tiny Helper，否则用户文档目录），卸载保留工作区和本地历史。便携 EXE 仍可直接运行，不需要解压或额外 DLL。WebView2Loader 和应用及第三方许可证均已嵌入 EXE（应用设置中可查看）。如果电脑缺少系统 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
 
 当前为便携开发版本，未进行正式代码签名；Windows 可能提示未知发布者。请确认下载来自本仓库，不要关闭系统安全保护。应用不要求预先安装 Go、Node.js、Python；如需 Agent 调用 Python、Blender、Git、FFmpeg 等外部程序，仍需安装相应程序。
 
@@ -45,11 +47,19 @@
 - Windows 终端任务使用 Job Object 管理子进程，取消或任务结束时清理，不适合启动常驻服务。一个数据目录同一时间只允许一个实例运行。
 - 终端网络请求可继承不含认证信息的环境代理。只有你批准的命令才执行；这不等于内置通用搜索引擎。
 
+## 安全与免责声明
+
+Tiny Helper 是开发中的本地 AI Agent，按现状提供，不保证模型输出或工具操作正确，也不保证所有文件改动可撤销。请保留重要数据备份，先在单独工作区测试；不要批准无法理解的终端、网络或程序操作。终端程序以当前用户权限运行，不是操作系统沙箱，可能改动工作区之外的文件并联网。模型可能生成不准确或有风险的指令，使用者应审查实际操作与结果。
+
+历史和配置默认留在本机；你提交给模型的任务、所引用的文件内容及工具结果可能发送至你选择的模型 API 提供者。外部程序还可能使用网络。检查更新会联系本项目的官方 GitHub Releases，更新需明确确认。不要将无权分享的代码、密钥或个人数据交给模型。
+
+本项目自有代码采用 [MIT 许可证](LICENSE)，第三方组件沿用各自许可证。责任限制在适用法律允许的范围内适用，不排除法律规定不得免除的责任。安装与使用并不意味着软件获得正式代码签名。
+
 ## 常见问题
 
 | 问题 | 处理方式 |
 | --- | --- |
-| 看不到可执行文件 | 从上方最新版本链接下载 TinyHelper.exe，而不是仓库源码 ZIP。 |
+| 看不到可执行文件 | 从上方链接下载 TinyHelper-Setup.exe（标准安装）或 TinyHelper.exe（便携版），而不是仓库源码 ZIP。 |
 | 应用无法启动或界面空白 | 确认 Windows x64 及 WebView2 Evergreen Runtime。 |
 | 无法连接模型或读取列表 | 核对 Base URL、API Key、服务是否在线及模型 ID；远程连接使用 HTTPS。 |
 | 任务无法操作文件 | 检查是否处于 Agent 或兼容工具模式、是否选择正确的工作区、模型是否支持工具调用。 |
@@ -65,7 +75,7 @@ cd Tiny-Helper
 .\build.ps1
 ```
 
-构建脚本先运行 Go 测试，再生成 `dist/release/TinyHelper.exe` 和可选的 `dist/Tiny-Helper-Windows-x64.zip`。CI 使用 `.\build.ps1 -SmokeTest` 在仅含 EXE 的临时文件夹中打开真实 WebView2 窗口，并验证内置资源。源码中的 `index.html` 与 Markdown 渲染器嵌入可执行文件，不需要另行启动网页服务。
+构建脚本先运行 Go 测试，再生成 `dist/release/TinyHelper.exe` 和可选的 `dist/Tiny-Helper-Windows-x64.zip`。CI 使用 `.\build.ps1 -SmokeTest -InstallerCompiler <ISCC.exe 路径>`，验证独立 EXE 原生开窗、更新回退、用户级安装与卸载。开发者也可传入 Inno Setup 编译器路径生成 `dist/release/TinyHelper-Setup.exe`；不传入时只构建便携 EXE。源码中的 `index.html` 与 Markdown 渲染器嵌入可执行文件，不需要另行启动网页服务。
 
 ### 仓库结构
 

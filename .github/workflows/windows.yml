@@ -17,9 +17,22 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $download
+          if ((Get-FileHash -Algorithm SHA256 $download).Hash.ToLowerInvariant() -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno Setup download checksum mismatch' }
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'inno-6.7.4'
+          $args = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR="' + $compilerDir + '"'
+          $p = Start-Process -FilePath $download -ArgumentList $args -PassThru
+          if (-not $p.WaitForExit(180000) -or $p.ExitCode -ne 0) { throw 'Inno Setup compiler installation failed' }
+          $compiler = Join-Path $compilerDir 'ISCC.exe'
+          if (-not (Test-Path $compiler -PathType Leaf)) { throw 'Pinned compiler not found' }
+          "INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
       - name: Test and build
         shell: pwsh
-        run: .\build.ps1 -SmokeTest
+        run: .\build.ps1 -SmokeTest -InstallerCompiler "$env:INNO_COMPILER"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Tiny-Helper-Windows-x64
@@ -62,11 +75,12 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="v$version"
           tr -d '\r' < SHA256SUMS.txt > checksum.txt
-          [[ "$(wc -l < checksum.txt)" == 1 ]]
+          [[ "$(wc -l < checksum.txt)" == 2 ]]
           grep -Ex '[0-9a-f]{64}  TinyHelper.exe' checksum.txt
+          grep -Ex '[0-9a-f]{64}  TinyHelper-Setup.exe' checksum.txt
           sha256sum --check checksum.txt
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets > existing.json 2>/dev/null; then
-            jq -e '.isDraft == false and .isPrerelease == false and any(.assets[]; .name == "TinyHelper.exe" and .size > 0) and any(.assets[]; .name == "SHA256SUMS.txt" and .size > 0)' existing.json
+            jq -e '.isDraft == false and .isPrerelease == false and any(.assets[]; .name == "TinyHelper.exe" and .size > 0) and any(.assets[]; .name == "SHA256SUMS.txt" and .size > 0) and any(.assets[]; .name == "TinyHelper-Setup.exe" and .size > 0)' existing.json
             echo "$tag already published; immutable version download retained."
             exit 0
           fi
@@ -80,7 +94,7 @@ jobs:
           fi
           # Version tag points at the exact tested commit. gh uploads the assets
           # before publishing. No source tree checkout or execution in this job.
-          gh release create "$tag" TinyHelper.exe SHA256SUMS.txt \
+          gh release create "$tag" TinyHelper-Setup.exe TinyHelper.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "Tiny Helper $version · Development build" \
-            --notes "Windows 10/11 x64 单文件开发版（未正式签名）。下载 TinyHelper.exe 后直接运行，需要系统安装 Microsoft WebView2 Evergreen Runtime。SHA256SUMS.txt 可用于文件完整性验证。"
+            --notes "Windows 10/11 x64 开发版（未正式签名）。推荐 TinyHelper-Setup.exe 标准用户级安装，可选择默认工作区并在 Windows 设置中卸载；便携 TinyHelper.exe 仍可直接运行。需要系统 Microsoft WebView2 Evergreen Runtime。SHA256SUMS.txt 可用于文件完整性验证；MIT 许可证与安全提示随软件提供。"
