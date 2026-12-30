@@ -13,7 +13,6 @@ import (
 	slashpath "path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -584,16 +583,10 @@ func powerShellPath() string {
 	}
 	return "powershell.exe"
 }
-func (w *Workspace) run(ctx context.Context, command string) (string, error) {
+func (w *Workspace) run(ctx context.Context, command string, progress func(string)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, powerShellPath(), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command)
-	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	}
-	configureCommand(cmd)
+	cmd := shellCommand(ctx, command)
 	cmd.Dir = w.root
 	cmd.Env = minimalEnv()
 	cmd.WaitDelay = 2 * time.Second
@@ -601,15 +594,38 @@ func (w *Workspace) run(ctx context.Context, command string) (string, error) {
 	out.limit = w.maxChars * 3
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	e := cmd.Run()
-	if ctx.Err() != nil {
-		return out.String(), fmt.Errorf("command stopped: %w", ctx.Err())
-	}
+	cleanup, e := startContained(ctx, cmd, command)
 	if e != nil {
 		return out.String(), e
 	}
-	return "Exit 0\n" + out.String(), nil
+	defer cleanup()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	last := ""
+	for {
+		select {
+		case e = <-done:
+			if ctx.Err() != nil {
+				return out.String(), fmt.Errorf("command stopped: %w", ctx.Err())
+			}
+			if e != nil {
+				return out.String(), e
+			}
+			return "Exit 0\n" + out.String(), nil
+		case <-ticker.C:
+			if progress != nil && ctx.Err() == nil {
+				snapshot := capText(out.String(), w.maxChars)
+				if snapshot != last {
+					last = snapshot
+					progress(snapshot)
+				}
+			}
+		}
+	}
 }
+
 func toolDetail(a ToolArgs) string {
 	switch a.Op {
 	case "run":
@@ -630,6 +646,10 @@ func toolDetail(a ToolArgs) string {
 	}
 }
 func (w *Workspace) execute(ctx context.Context, a ToolArgs, allowEdits bool, approve Approve) string {
+	return w.executeWithProgress(ctx, a, allowEdits, approve, nil)
+}
+
+func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEdits bool, approve Approve, progress func(string)) string {
 	if ctx.Err() != nil {
 		return "ERROR: cancelled"
 	}
@@ -640,7 +660,7 @@ func (w *Workspace) execute(ctx context.Context, a ToolArgs, allowEdits bool, ap
 		if !approve("run", w.root, a.Command) {
 			return "DENIED: command not approved"
 		}
-		out, e := w.run(ctx, a.Command)
+		out, e := w.run(ctx, a.Command, progress)
 		if e != nil {
 			out = "ERROR: " + e.Error() + "\n" + out
 		}

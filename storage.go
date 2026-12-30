@@ -195,7 +195,7 @@ func (a *App) resolveConfig(c Config) (Config, error) {
 func (a *App) record(e Event) {
 	// Live streaming text stays in memory and is checkpointed at most twice
 	// per second; every tool/turn boundary is immediately persisted.
-	if e.Kind == "status" {
+	if e.Kind == "status" || e.Kind == "tool_progress" {
 		return
 	}
 	if e.Kind == "approval" {
