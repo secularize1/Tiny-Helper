@@ -1,5 +1,7 @@
 # Tiny Helper
 
+![Tiny Helper — Small by design. Capable by nature.](assets/github-cover.webp)
+
 **一个轻量的 Windows 本地 Agent。** 将兼容 OpenAI Chat Completions 的模型接入自己的电脑，让它查找、读取、编辑文件，执行程序和终端命令，查看实际运行结果。单文件 EXE 约 9 MB（不含模型与系统 WebView2 Runtime）；无需安装插件、Python 或 Node.js 来启动应用。
 
 [![Windows build](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml/badge.svg)](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
@@ -16,7 +18,7 @@
 
 当前为便携开发版本，未进行正式代码签名；Windows 可能提示未知发布者。请确认下载来自本仓库，不要关闭系统安全保护。应用不要求预先安装 Go、Node.js、Python；如需 Agent 调用 Python、Blender、Git、FFmpeg 等外部程序，仍需安装相应程序。
 
-每个新版本在 Windows 自动测试及独立 EXE 启动验证通过后发布到 Releases。可选择下载 `SHA256SUMS.txt` 核验完整性。从 0.6.0 起可在「设置 → 应用 → 检查更新」手动检查并确认更新。程序从官方 GitHub Releases 下载并核验 SHA256，原位替换当前 EXE 后重启，历史与配置留在本机数据目录。若启动失败会尝试恢复旧版；不静默安装、不需要管理员权限。校验完整性并不等同于正式代码签名。首次从 0.5.x 升级需先退出旧版，再将下载的新 EXE 放到原位置。若已安装 0.6.1，请运行新的 0.6.2 Setup 覆盖安装一次，让 Windows 卸载程序也同步升级；仅原位更新 EXE 不会替换旧卸载程序。静默卸载默认保留历史和配置，显式 `/PURGEDATA=1` 才清除。仅清理应用自己管理的本地文件，发现无法确认的文件或重叠工作区会安全保留并提示；不会清除模型服务端的数据，也不会删除其他便携副本。
+每个新版本在 Windows 自动测试及独立 EXE 启动验证通过后发布到 Releases。可选择下载 `SHA256SUMS.txt` 核验完整性。从 0.6.0 起可在「设置 → 应用 → 检查更新」手动检查并确认更新。程序从官方 GitHub Releases 下载并核验 SHA256，原位替换当前 EXE 后重启，历史与配置留在本机数据目录。若启动失败会尝试恢复旧版；不静默安装、不需要管理员权限。校验完整性并不等同于正式代码签名。首次从 0.5.x 升级需先退出旧版，再将下载的新 EXE 放到原位置。若已安装 0.6.1，请运行最新 Setup 覆盖安装一次，让 Windows 卸载程序也同步升级；仅原位更新 EXE 不会替换旧卸载程序。静默卸载默认保留历史和配置，显式 `/PURGEDATA=1` 才清除。仅清理应用自己管理的本地文件，发现无法确认的文件或重叠工作区会安全保留并提示；不会清除模型服务端的数据，也不会删除其他便携副本。
 
 ## 第一次使用
 
@@ -83,6 +85,7 @@ cd Tiny-Helper
 - `workspace.go`、`tool_contract.go`、`command_*.go`：本地文件工具、参数校验和程序执行。
 - `index.html`、`desktop_windows.go`：桌面界面与 Windows WebView2 入口。
 - `build.ps1`、`.github/workflows/windows.yml`：本地构建和自动打包；`*_test.go` 与 `browser-test.js` 用于回归测试。
+- `assets/tinyhelper.ico`：Windows 应用及安装器图标；`assets/github-cover.webp` 仅供 README 展示。界面两种主题的蜂鸟 WebP 内嵌于 `index.html`，不发起网络请求。更改图标或 DPI manifest 后，可用固定版本资源工具重建：`go install github.com/akavel/rsrc@v0.10.2`，然后 `rsrc -manifest TinyHelper.exe.manifest -ico assets/tinyhelper.ico -arch amd64 -o rsrc_windows_amd64.syso`（保留 manifest ID 1 与图标 ID 2）。
 - `benchmarks/tiny_eval.py`：真实模型任务评估，不随应用打包。
 
 ### Benchmark

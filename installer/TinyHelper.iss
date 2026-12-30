@@ -23,6 +23,7 @@ AppMutex=Local\secularize1.TinyHelper.Running
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayName=Tiny Helper
+SetupIconFile=assets\tinyhelper.ico
 UninstallDisplayIcon={app}\TinyHelper.exe
 Uninstallable=yes
 VersionInfoVersion={#AppVersion}.0

@@ -78,7 +78,7 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 	sw, _, _ := metrics.Call(0)
 	sh, _, _ := metrics.Call(1)
 	width, height := desktopSize(uint(dpi), uint(sw), uint(sh))
-	w := webview.NewWithOptions(webview.WebViewOptions{Debug: false, DataPath: filepath.Join(dir, "WebView"), AutoFocus: true, WindowOptions: webview.WindowOptions{Title: "Tiny Helper", Width: width, Height: height, Center: true}})
+	w := webview.NewWithOptions(webview.WebViewOptions{Debug: false, DataPath: filepath.Join(dir, "WebView"), AutoFocus: true, WindowOptions: webview.WindowOptions{Title: "Tiny Helper", Width: width, Height: height, Center: true, IconId: 2}})
 	if w == nil {
 		return errors.New("无法初始化桌面窗口。请确认已安装 Microsoft WebView2 Runtime（无需打开 Edge 浏览器）。")
 	}
@@ -97,6 +97,19 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		if path := diskLoader(); path != "" {
 			return fmt.Errorf("window initialization used disk-loaded SDK DLL: %s", path)
 		}
+		// Verify the native class is actually showing the embedded brand icon.
+		var module windows.Handle
+		if err := windows.GetModuleHandleEx(0, nil, &module); err != nil {
+			return err
+		}
+		const imageIcon = 1
+		const sharedDefaultSize = 0x8000 | 0x0040
+		expected, _, _ := user32.NewProc("LoadImageW").Call(uintptr(module), 2, imageIcon, 0, 0, sharedDefaultSize)
+		actual, _, _ := user32.NewProc("GetClassLongPtrW").Call(uintptr(w.Window()), ^uintptr(13)) // GCLP_HICON=-14
+		if expected == 0 || actual != expected {
+			return errors.New("embedded native application icon did not load")
+		}
+		fmt.Println("Verified embedded native hummingbird icon")
 		// Only the explicit self-test mode exposes this harmless completion
 		// callback. The normal app never injects this binding.
 		if err := w.Bind("tinyPackageReady", func(ok bool) {
@@ -111,7 +124,10 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		      if (document.querySelector('#provider option') && document.querySelector('#version')?.textContent === ` + strconv.Quote(version) + `) {
 		        const r=await fetch('/api/licenses',{headers:{'X-Tiny-Token':sessionStorage.getItem('tiny-token')||''}});
 		        const text=await r.text();
-		        window.tinyPackageReady(r.ok && text.includes('===== WebView2Loader.txt =====') && text.includes('Microsoft Corporation') && text.includes('===== markdown-it.txt ====='));
+		        const mark=document.querySelector('.brand-mark');
+		        const src=mark && getComputedStyle(mark).backgroundImage.slice(5,-2);
+		        const icon=new Image();icon.src=src||'';await icon.decode();
+		        window.tinyPackageReady(icon.naturalWidth===128 && icon.naturalHeight===128 && r.ok && text.includes('===== WebView2Loader.txt =====') && text.includes('Microsoft Corporation') && text.includes('===== markdown-it.txt ====='));
 		        return;
 		      }
 		      await new Promise(resolve=>setTimeout(resolve,100));
