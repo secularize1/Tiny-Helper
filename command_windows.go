@@ -45,7 +45,15 @@ func programCommand(ctx context.Context, program string, args []string) (*exec.C
 		"$psi.FileName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64(program) + "'))\n" +
 		"$psi.Arguments=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64(strings.Join(escaped, " ")) + "'))\n" +
 		"$psi.WorkingDirectory=(Get-Location).ProviderPath\n$psi.UseShellExecute=$false\n$psi.CreateNoWindow=$true\n" +
-		"$p=[Diagnostics.Process]::Start($psi)\nif ($null -eq $p) { throw 'program did not start' }\n$p.WaitForExit()\nexit $p.ExitCode"
+		// CREATE_NO_WINDOW does not reliably inherit the parent's pipes.
+		// Drain both child pipes concurrently, preserving raw stdout/stderr
+		// and allowing progress-based cancellation before the child exits.
+		"$psi.RedirectStandardInput=$true\n$psi.RedirectStandardOutput=$true\n$psi.RedirectStandardError=$true\n" +
+		"$p=[Diagnostics.Process]::Start($psi)\nif ($null -eq $p) { throw 'program did not start' }\n" +
+		"try {\n$p.StandardInput.Close()\n$stdout=[Console]::OpenStandardOutput()\n$stderr=[Console]::OpenStandardError()\n" +
+		"$outTask=$p.StandardOutput.BaseStream.CopyToAsync($stdout)\n$errTask=$p.StandardError.BaseStream.CopyToAsync($stderr)\n" +
+		"$p.WaitForExit()\n$outTask.GetAwaiter().GetResult()\n$errTask.GetAwaiter().GetResult()\n$stdout.Flush()\n$stderr.Flush()\n$exitCode=$p.ExitCode\n" +
+		"} finally { $p.Dispose() }\nexit $exitCode"
 	return shellCommand(ctx, script), script
 }
 

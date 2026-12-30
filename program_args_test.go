@@ -22,6 +22,15 @@ func TestLiteralProgramChild(t *testing.T) {
 		if v == "--tiny-exit-probe" {
 			os.Exit(7)
 		}
+		if v == "--tiny-stream-probe" {
+			// Sequential large writes force the wrapper to drain both pipes
+			// before WaitForExit instead of buffering until exit.
+			fmt.Fprintln(os.Stdout, "STDOUT_PROBE")
+			fmt.Fprintln(os.Stderr, "STDERR_PROBE")
+			fmt.Fprintln(os.Stdout, strings.Repeat("a", 256*1024))
+			fmt.Fprintln(os.Stderr, strings.Repeat("b", 256*1024))
+			os.Exit(0)
+		}
 		if v == "--tiny-cancel-probe" && i+1 < len(os.Args) {
 			fmt.Println("READY")
 			time.Sleep(1500 * time.Millisecond)
@@ -76,6 +85,16 @@ func TestStructuredProgramDenialAndExitCode(t *testing.T) {
 	out = w.execute(context.Background(), a, false, func(string, string, string) bool { return true })
 	if !strings.HasPrefix(out, "ERROR:") || !strings.Contains(out, "exit status 7") {
 		t.Fatal("native exit status lost", out)
+	}
+}
+func TestStructuredProgramBothPipes(t *testing.T) {
+	w, e := newWorkspace(t.TempDir(), 1<<20, 10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	out := w.execute(context.Background(), testChildArgs("--tiny-stream-probe"), false, func(string, string, string) bool { return true })
+	if !strings.HasPrefix(out, "Exit 0") || !strings.Contains(out, "stderr present") || !strings.Contains(out, "STDOUT_PROBE") || !strings.Contains(out, "STDERR_PROBE") || len(out) < 512*1024 {
+		t.Fatal("native output pipes lost or blocked", capText(out, 400))
 	}
 }
 func TestStructuredProgramCancellation(t *testing.T) {
