@@ -59,8 +59,16 @@ func resolveProgram(root, program string) (string, os.FileInfo, error) {
 		}
 	}
 	resolved, e := exec.LookPath(name)
+	if e != nil && errors.Is(e, exec.ErrNotFound) && filepath.Base(name) == name {
+		// Registered Windows desktop programs are often not on PATH.
+		// Keep ErrDot and explicit-path failures strict; the resolved program
+		// still goes through the same approval and revalidation before launch.
+		if found := installedProgramFallback(name); found != "" {
+			resolved, e = found, nil
+		}
+	}
 	if e != nil {
-		return "", nil, fmt.Errorf("executable lookup: %w", e)
+		return "", nil, fmt.Errorf("executable lookup: %w; use an explicit installed executable path if it is not on PATH", e)
 	}
 	resolved, e = filepath.Abs(resolved)
 	if e != nil {

@@ -428,3 +428,83 @@ func TestExplicitFinalNewlinePolicy(t *testing.T) {
 		t.Fatal("denial did not preserve exact bytes")
 	}
 }
+
+func TestPythonTracebackWithZeroExitIsFailure(t *testing.T) {
+	root := t.TempDir()
+	w, e := newWorkspace(root, 2000, 10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	command := "printf 'Traceback (most recent call last):\nTypeError: fixture\n' >&2"
+	if runtime.GOOS == "windows" {
+		command = "[Console]::Error.WriteLine('Traceback (most recent call last):'); [Console]::Error.WriteLine('TypeError: fixture')"
+	}
+	result := w.execute(context.Background(), ToolArgs{Op: "run", Command: command}, false, func(string, string, string) bool { return true })
+	if !strings.HasPrefix(result, "ERROR:") || !strings.Contains(result, "Python traceback on stderr despite exit code 0") || !strings.Contains(result, "TypeError: fixture") {
+		t.Fatalf("exception was not surfaced: %s", result)
+	}
+	var evidence workflowEvidence
+	evidence.record(ToolArgs{Op: "run"}, result)
+	if !evidence.commandFailed || !evidence.scriptException {
+		t.Fatal("exception was marked complete")
+	}
+	// A process may emit the marker over multiple writes and after the
+	// user-visible output cap. Capture it separately without retaining logs.
+	out := limitedOutput{limit: 5}
+	stderr := stderrOutput{target: &out}
+	for _, p := range []string{"Traceback (most ", "recent call ", "last):", "\nTypeError: fixture"} {
+		_, _ = stderr.Write([]byte(p))
+	}
+	if !stderr.traceback || !strings.Contains(out.String(), "truncated") {
+		t.Fatal("split/truncated traceback not recognized")
+	}
+}
+
+func TestUnchangedFailedScriptRetryIsBounded(t *testing.T) {
+	a := ToolArgs{Op: "run", Program: "blender", Args: []string{"--background", "--python", "script.py"}}
+	var w workflowEvidence
+	w.record(a, "ERROR: exit status 1; Python traceback on stderr")
+	if !w.unchangedScriptRetry(a) {
+		t.Fatal("unchanged failed invocation not recognized")
+	}
+	w.record(ToolArgs{Op: "edit", Path: "script.py"}, "OK: script.py unchanged (already matches requested content)")
+	if !w.unchangedScriptRetry(a) {
+		t.Fatal("no-op edit reset failure")
+	}
+	w.record(a, unchangedScriptFailure)
+	if w.stuck() {
+		t.Fatal("stopped after one blocked attempt")
+	}
+	w.record(a, unchangedScriptFailure)
+	if !w.stuck() {
+		t.Fatal("unbounded repeated failure")
+	}
+	w.record(ToolArgs{Op: "edit", Path: "script.py"}, "OK: script.py updated (30 bytes)")
+	if w.stuck() || w.unchangedScriptRetry(a) {
+		t.Fatal("actual correction was blocked")
+	}
+	w.record(a, "Exit 0")
+	if w.commandFailed || w.scriptException {
+		t.Fatal("successful correction did not clear failure")
+	}
+}
+
+func TestListSpecificBinaryArtifactReturnsMetadata(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "house scene.blend")
+	if e := os.WriteFile(p, []byte{0, 1, 2, 3, 4}, 0600); e != nil {
+		t.Fatal(e)
+	}
+	w, e := newWorkspace(root, 2000, 10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	result := w.execute(context.Background(), ToolArgs{Op: "list", Path: "house scene.blend"}, false, func(string, string, string) bool { t.Fatal("metadata requires no command approval"); return false })
+	if !strings.Contains(result, "house scene.blend (file, 5 bytes)") || strings.ContainsRune(result, 0) {
+		t.Fatalf("wrong metadata result %q", result)
+	}
+	result = w.execute(context.Background(), ToolArgs{Op: "list", Path: "missing.blend"}, false, nil)
+	if !strings.HasPrefix(result, "ERROR:") {
+		t.Fatalf("missing file not reported: %s", result)
+	}
+}

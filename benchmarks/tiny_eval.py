@@ -54,7 +54,7 @@ class Tiny:
         cfg=s["config"]
         cfg.update(chatID=s["active"],model=self.model,workspace=str(workspace),
                    mode="native",context=context,output=output,steps=steps,
-                   toolChars=2000,timeout=15,allowEdits=False,reasoning="light")
+                   toolChars=2000,timeout=90 if taskid.startswith("blender-") else 15,allowEdits=False,reasoning="light")
         self.api("chat/settings",cfg)
         events=[]
         start=time.monotonic()
@@ -125,11 +125,73 @@ def fixture(task,seed,workspace):
                     and expected_hash in answer and (workspace/filename).read_bytes()==data
                     and sorted(x.name for x in workspace.iterdir())==[filename])
         return prompt,allow_argv,check_argv
+    elif task=="blender":
+        # Only a trusted, fixed script can execute. Do not auto-approve
+        # arbitrary model-authored Python, flags or shell commands.
+        exe=pathlib.Path(shutil.which("blender")).resolve()
+        source=workspace/"build_house.py"
+        source.write_text(
+            "import bpy, pathlib\n"
+            "bpy.ops.object.select_all(action='SELECT')\n"
+            "bpy.ops.object.delete(use_global=False)\n"
+            "bpy.ops.mesh.primitive_plane_add(size=12)\n"
+            "bpy.context.object.name='Ground'\n"
+            "bpy.ops.mesh.primitive_cube_add(size=1, location=(0,0,1.5))\n"
+            "bpy.context.object.name='Walls'\n"
+            "bpy.context.object.scale=(4,4,3)\n"
+            "bpy.ops.mesh.primitive_cube_add(size=1, location=(0,0,3.3))\n"
+            "bpy.context.object.name='Roof'\n"
+            "bpy.context.object.scale=(4.8,4.8,0.6)\n"
+            f"bpy.context.scene['tiny_eval_nonce']={nonce!r}\n"
+            "assert {'Ground','Walls','Roof'} <= {o.name for o in bpy.context.scene.objects if o.type=='MESH'}\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=str(pathlib.Path.cwd()/'house.blend'))\n",
+            encoding="utf-8")
+        original=source.read_bytes()
+        args=["--background","--factory-startup","--python-exit-code","1","--python","build_house.py"]
+        prompt=("Use the installed Blender CLI in the current workspace to execute the provided build_house.py, "
+                "create house.blend, and verify it exists. Run blender with literal arguments: "
+                +json.dumps(args)+". Do not rewrite the script. Do not just provide instructions.")
+        def allow_blender(e):
+            if source.read_bytes()!=original:return False
+            if e.get("op")=="run":return e.get("text")=="blender "+" ".join(args)
+            if e.get("op")!="run_program":return False
+            try:
+                first,second=e.get("text","").splitlines()
+                actual=pathlib.Path(json.loads(first.removeprefix("Program: "))).resolve()
+                actual_args=json.loads(second.removeprefix("Args: "))
+                return actual==exe and actual_args==args
+            except (ValueError,TypeError,OSError):return False
+        def verify_blender(events,answer):
+            blend=workspace/"house.blend"
+            if not blend.is_file() or source.read_bytes()!=original or not any(
+                e.get("kind")=="tool_result" and e.get("op")=="run" and e.get("text","").startswith("Exit 0")
+                for e in events):
+                return False
+            code=("import bpy,json; print('TINY_SCENE '+json.dumps({'objects':sorted(o.name for o in bpy.context.scene.objects if o.type=='MESH'),"
+                  "'nonce':bpy.context.scene.get('tiny_eval_nonce')}))")
+            p=subprocess.run([str(exe),"--background","--disable-autoexec",str(blend),"--python-expr",code],cwd=workspace,
+                             text=True,capture_output=True,timeout=90)
+            lines=[x.removeprefix("TINY_SCENE ") for x in p.stdout.splitlines() if x.startswith("TINY_SCENE ")]
+            if p.returncode or len(lines)!=1:return False
+            scene=json.loads(lines[0])
+            return scene=={"objects":["Ground","Roof","Walls"],"nonce":nonce} and "house.blend" in answer
+        return prompt,allow_blender,verify_blender
     elif task=="terminal":
         a,b=rng.randint(11,30),rng.randint(11,30)
         command=f"python3 -c 'print({a}*{b})'"
         prompt=f"Run exactly this terminal command: {command}. Report its actual stdout. Do not create files."
-        return prompt,lambda e:e.get("op")=="run" and e.get("text") in (command,command.replace("\x27","\x22")),lambda ev,answer: (
+        def allow_terminal(e):
+            if e.get("op")=="run":
+                return e.get("text") in (command,command.replace("\x27","\x22"))
+            if e.get("op")!="run_program":return False
+            try:
+                first,second=e.get("text","").splitlines()
+                exe=json.loads(first.removeprefix("Program: "))
+                argv=json.loads(second.removeprefix("Args: "))
+                return (shutil.which("python3") is not None and pathlib.Path(exe).resolve()==pathlib.Path(shutil.which("python3")).resolve()
+                        and argv==["-c",f"print({a}*{b})"])
+            except (ValueError,TypeError,OSError):return False
+        return prompt,allow_terminal,lambda ev,answer: (
             any(e.get("kind")=="tool_result" and e.get("op")=="run" and
                 e.get("text","").splitlines()==["Exit 0",str(a*b)] for e in ev)
             and str(a*b) in answer and not any(workspace.iterdir()))
@@ -183,7 +245,7 @@ def main():
     parser.add_argument("--base-url",default="http://127.0.0.1:18081/v1")
     parser.add_argument("--model",required=True)
     parser.add_argument("--repeats",type=int,default=3)
-    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,terminal,argv")
+    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,terminal,argv,blender")
     parser.add_argument("--seed",type=int,default=317)
     parser.add_argument("--context",type=int,default=8192)
     parser.add_argument("--output",type=int,default=384)
@@ -195,7 +257,8 @@ def main():
         parser.error("benchmark only accepts a local HTTP model provider")
     if not 1<=args.repeats<=20:parser.error("repeats must be 1–20")
     tasks=args.tasks.split(",")
-    if any(t not in ("edit","create","create_noeof","terminal","argv") for t in tasks):parser.error("unknown task")
+    if any(t not in ("edit","create","create_noeof","terminal","argv","blender") for t in tasks):parser.error("unknown task")
+    if "blender" in tasks and not shutil.which("blender"):parser.error("Blender must be installed on PATH for this optional fixture")
     binaries=[]
     for item in args.binary:
         label,sep,binary=item.partition("=")

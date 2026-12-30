@@ -178,3 +178,79 @@ type Decision struct {
 	Allow  bool
 	Repeat bool
 }
+
+// Add concise capability guidance only for relevant tasks; ordinary chat and
+// small-context file operations do not pay for application-specific recipes.
+func appWorkflowHint(c Config, prompt string, history []Message) string {
+	if c.Mode == "chat" {
+		return ""
+	}
+	query := strings.ToLower(prompt)
+	// A follow-up such as "use the command line" may refer to the previous
+	// user task. Never derive hints from untrusted tool results.
+	if strings.Contains(query, "继续") || strings.Contains(query, "命令行") || strings.Contains(query, "continue") {
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].Role == "user" && !strings.HasPrefix(history[i].Content, "TOOL RESULT\n") {
+				query += " " + strings.ToLower(history[i].Content)
+				break
+			}
+		}
+	}
+	if strings.Contains(query, "blender") {
+		return " If asked to make a Blender artifact, no GUI is needed: write a bpy script, invoke blender with separate args [\"--background\",\"--python-exit-code\",\"1\",\"--python\",\"script.py\"]. For simple meshes use the working calls bpy.ops.mesh.primitive_plane_add(size=12) and bpy.ops.mesh.primitive_cube_add(size=1,location=(0,0,1)); set bpy.context.object.name and scale. Keep object mode and clear defaults once before building. Assert expected mesh objects exist; print names/count, save with bpy.ops.wm.save_as_mainfile(filepath=...), verify output. Fix actual errors with tools."
+	}
+	if strings.Contains(query, "ffmpeg") || strings.Contains(query, "python") || strings.Contains(query, "命令行") || strings.Contains(query, "终端") {
+		return " For action requests, execute installed programs via literal program/args or shell tools (user approvals apply); verify stdout and files, rather than asking the user to run commands."
+	}
+	return ""
+}
+
+const scriptRepairHint = " The previous command returned a Python exception. If fixing it is part of the requested task, inspect the error, make a concrete correction, then invoke the corrected command with approval and verify output. Never simply promise a later fix or repeat an unchanged failed command."
+const noToolActionHint = " This is a request to perform local work. No tool has run yet. Start with an appropriate tool call (approval is handled by tools). If actually blocked, report the blocker; do not claim completion."
+
+func explicitLocalActionRequest(prompt string) bool {
+	p := strings.ToLower(prompt)
+	for _, cue := range []string{"直接调用", "直接执行", "直接完成", "不要只给", "不要只提供", "在当前工作区", "use the tools", "do not merely", "do it directly"} {
+		if strings.Contains(p, cue) {
+			return true
+		}
+	}
+	for _, cue := range []string{"如何", "怎么", "教程", "解释", "示例", "教我", "how to", "how do", "explain", "example", "tutorial"} {
+		if strings.Contains(p, cue) {
+			return false
+		}
+	}
+	for _, cue := range []string{"请用", "帮我", "保存为", "执行", "创建", "生成", "继续用命令行", "create ", "run ", "execute ", "save ", "build ", "make "} {
+		if strings.Contains(p, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// Retry a mistaken capability claim once, not a safety refusal or genuine
+// missing-information response. No tool is fabricated from the prose.
+func localCapabilityHandoff(reply string) bool {
+	r := strings.ToLower(reply)
+	for _, cue := range []string{"不安全", "危险", "违法", "未经许可", "安全风险", "安全政策", "unsafe", "illegal", "safety policy", "security risk"} {
+		if strings.Contains(r, cue) {
+			return false
+		}
+	}
+	for _, cue := range []string{"无法直接", "不能直接", "无法运行", "不能运行", "无法控制", "自己运行", "自行运行", "复制执行", "复制并运行", "请在", "无法访问本地", "cannot directly", "can't directly", "cannot run", "copy and run", "run it yourself", "run this command", "已完成", "completed"} {
+		if strings.Contains(r, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func scriptFixInScope(prompt string) bool {
+	p := strings.ToLower(prompt)
+	for _, cue := range []string{"创建", "制作", "生成", "保存", "完成", "修复", "改正", "create ", "make ", "build ", "save ", "fix ", "repair ", "complete "} {
+		if strings.Contains(p, cue) {
+			return true
+		}
+	}
+	return false
+}

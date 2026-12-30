@@ -198,12 +198,24 @@ const repairTextInstruction = " A file tool rejected malformed arguments. Send T
 // A different tool or successful read resets the counter. Track the last
 // terminal command separately; never mark its nonzero exit as success.
 type workflowEvidence struct {
-	missing       string
-	misses        int
-	commandFailed bool
+	missing               string
+	misses                int
+	commandFailed         bool
+	scriptException       bool
+	calls                 int
+	failedInvocation      string
+	changedAfterException bool
+	unchangedRetries      int
+}
+
+const unchangedScriptFailure = "ERROR: unchanged command after Python traceback on stderr; correct the script before requesting another execution."
+
+func (w workflowEvidence) unchangedScriptRetry(a ToolArgs) bool {
+	return a.Op == "run" && w.scriptException && !w.changedAfterException && w.failedInvocation == toolDetail(a)
 }
 
 func (w *workflowEvidence) record(a ToolArgs, result string) {
+	w.calls++
 	if a.Op == "read" && strings.HasPrefix(result, "ERROR: file not found.") {
 		key := mutationKey(a.Path)
 		if key == w.missing {
@@ -216,11 +228,26 @@ func (w *workflowEvidence) record(a ToolArgs, result string) {
 		w.missing = ""
 		w.misses = 0
 	}
+	if (a.Op == "write" || a.Op == "edit") && strings.HasPrefix(result, "OK:") && strings.Contains(result, " updated (") {
+		w.changedAfterException = true
+		w.unchangedRetries = 0
+	}
 	if a.Op == "run" {
 		w.commandFailed = !strings.HasPrefix(result, "Exit 0")
+		if result == unchangedScriptFailure {
+			w.unchangedRetries++
+			return
+		}
+		w.scriptException = strings.HasPrefix(result, "ERROR:") && strings.Contains(result, "Python traceback on stderr")
+		w.failedInvocation = toolDetail(a)
+		w.changedAfterException = false
+		w.unchangedRetries = 0
 	}
 }
-func (w workflowEvidence) stuck() bool { return w.misses >= 3 }
+func (w workflowEvidence) stuck() bool { return w.misses >= 3 || w.unchangedRetries >= 2 }
 func (w workflowEvidence) stuckSummary() string {
+	if w.unchangedRetries >= 2 {
+		return "脚本异常后连续请求未修改的相同命令，已暂停重复执行；请先修正脚本。"
+	}
 	return "同一文件连续不存在：" + capText(w.missing, 120) + "。已暂停重复读取；如需新建，请使用写入工具。"
 }

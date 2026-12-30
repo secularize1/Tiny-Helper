@@ -162,6 +162,26 @@ func readText(path string, max int64) (string, error) {
 	return string(b), nil
 }
 func (w *Workspace) list(ctx context.Context, path string, maxDepth int) (string, error) {
+	if e := ctx.Err(); e != nil {
+		return "", e
+	}
+	info, e := os.Lstat(path)
+	if e != nil {
+		return "", e
+	}
+	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return "", errors.New("not a regular file or directory")
+		}
+		// Listing a specific file is a metadata check, not a directory walk
+		// that skips the root. This works for binary artifacts without reading
+		// their contents (e.g. .blend, .mp4 or generated executables).
+		rel, e := filepath.Rel(w.root, path)
+		if e != nil {
+			return "", e
+		}
+		return fmt.Sprintf("%s (file, %d bytes)", filepath.ToSlash(rel), info.Size()), nil
+	}
 	if maxDepth < 1 {
 		maxDepth = 2
 	}
@@ -170,11 +190,14 @@ func (w *Workspace) list(ctx context.Context, path string, maxDepth int) (string
 	}
 	var b strings.Builder
 	visited := 0
-	e := filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
+	e = filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if e != nil {
+			if p == path {
+				return e
+			}
 			return nil
 		}
 		if p == path {
@@ -571,12 +594,30 @@ func (l *limitedOutput) String() string {
 // Keep the existing bounded, interleaved live output while separately
 // recording whether stderr was emitted. A zero process exit can still contain
 // diagnostics (e.g. Blender script exceptions without --python-exit-code).
+const pythonTraceback = "Traceback (most recent call last):"
+
 type stderrOutput struct {
-	target *limitedOutput
-	count  int
+	target    *limitedOutput
+	count     int
+	traceback bool
+	tail      string
 }
 
-func (o *stderrOutput) Write(p []byte) (int, error) { o.count += len(p); return o.target.Write(p) }
+func (o *stderrOutput) Write(p []byte) (int, error) {
+	o.count += len(p)
+	// Detect a Python exception on stderr even when writes split the marker
+	// or the combined output has been truncated. Ordinary warnings remain
+	// warnings; stdout alone cannot trigger this signal.
+	if !o.traceback {
+		chunk := o.tail + string(p)
+		o.traceback = strings.Contains(chunk, pythonTraceback)
+		if len(chunk) >= len(pythonTraceback) {
+			chunk = chunk[len(chunk)-len(pythonTraceback)+1:]
+		}
+		o.tail = chunk
+	}
+	return o.target.Write(p)
+}
 
 // Preserve ordinary system proxy routing for approved shell commands,
 // without making credential-bearing proxy URLs available to the model's
@@ -676,6 +717,12 @@ func (w *Workspace) runInvocation(ctx context.Context, a ToolArgs, resolved stri
 		case e = <-done:
 			if ctx.Err() != nil {
 				return out.String(), fmt.Errorf("command stopped: %w", ctx.Err())
+			}
+			if stderr.traceback {
+				if e != nil {
+					return out.String(), fmt.Errorf("%w; Python traceback on stderr", e)
+				}
+				return out.String(), errors.New("Python traceback on stderr despite exit code 0")
 			}
 			if e != nil {
 				return out.String(), e

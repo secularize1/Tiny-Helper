@@ -27,6 +27,8 @@
 3. 选择 **Agent** 模式，再点击 **工作区**，选择并应用本地项目文件夹。工作区仅用于文件夹选择；上下文窗口和输出上限在「设置 → 模型参数」，工具轮数、超时及修改权限在「设置 → Agent」。单纯问答可以切换到 **纯对话**；不支持原生工具调用的模型可以尝试 **兼容工具** 模式。
 4. 输入任务并发送。默认外部命令逐次确认；修改文件时会显示实际差异，并遵循文件修改设置。
 
+对 Blender 等本地软件，Agent 优先使用命令行及无窗口 Python 脚本，不需要专门插件；Windows 可从 PATH、已登记的 App Paths 和 Blender 常规安装位置找程序。实际执行仍需授权，脚本异常（即使程序退出码为 0）会标为失败，不能仅凭模型的完成宣称判断结果。
+
 建议第一次用一个空的临时文件夹试运行。例如：
 
 > 创建 hello.txt，内容为 Hello Tiny Helper，然后重新读取，确认文件内容。不要运行终端命令。
@@ -97,5 +99,7 @@ python3 benchmarks/tiny_eval.py --binary old=/path/old --binary new=/path/new \
   --base-url http://127.0.0.1:8080/v1 --model MODEL --repeats 3 \
   --tasks edit,create,terminal --results results.jsonl
 ```
+
+可选 `--tasks blender`（需要 PATH 中已安装 Blender）：只批准固定、可信的脚本命令，重新打开生成的 .blend 核验真实场景对象及随机标记，而不是只检查文件名。
 
 上例适合开发者本地/Linux 测试环境。评估结果、模型权重及构建输出不必提交仓库。
