@@ -127,7 +127,8 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		        const mark=document.querySelector('.brand-mark');
 		        const src=mark && getComputedStyle(mark).backgroundImage.slice(5,-2);
 		        const icon=new Image();icon.src=src||'';await icon.decode();
-		        window.tinyPackageReady(icon.naturalWidth===128 && icon.naturalHeight===128 && r.ok && text.includes('===== WebView2Loader.txt =====') && text.includes('Microsoft Corporation') && text.includes('===== markdown-it.txt ====='));
+		        const separated=document.querySelector('#workspaceDialog #workspaceDraft') && !document.querySelector('#workspaceDialog #context') && document.querySelector('#modelPanel #context') && document.querySelector('#agentPanel #steps');
+		        window.tinyPackageReady(!!separated && icon.naturalWidth===128 && icon.naturalHeight===128 && r.ok && text.includes('===== WebView2Loader.txt =====') && text.includes('Microsoft Corporation') && text.includes('===== markdown-it.txt ====='));
 		        return;
 		      }
 		      await new Promise(resolve=>setTimeout(resolve,100));

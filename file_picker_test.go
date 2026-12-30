@@ -94,3 +94,70 @@ func TestFilePickerAPIActiveChatAndNoContent(t *testing.T) {
 		t.Fatalf("chat-only mode listed: %d", r.StatusCode)
 	}
 }
+
+func TestSelectWorkspaceIsolatedAndTransactional(t *testing.T) {
+	a := newApp()
+	if e := a.loadStore(t.TempDir()); e != nil {
+		t.Fatal(e)
+	}
+	previous := a.publicLocked()
+	root := t.TempDir()
+	marker := filepath.Join(root, "keep.txt")
+	if e := os.WriteFile(marker, []byte("user file"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	s := httptest.NewServer(a.handler())
+	defer s.Close()
+	choose := func(id, path string, want int) {
+		t.Helper()
+		r := postLocal(t, s, a, "/api/workspace/select", map[string]string{"chatID": id, "path": path})
+		defer r.Body.Close()
+		if r.StatusCode != want {
+			b, _ := io.ReadAll(r.Body)
+			t.Fatalf("select %q: HTTP %d not %d %s", path, r.StatusCode, want, b)
+		}
+	}
+	missing := postLocal(t, s, a, "/api/workspace/select", map[string]string{"chatID": previous.Active})
+	missing.Body.Close()
+	if missing.StatusCode != 400 {
+		t.Fatal("missing path accepted")
+	}
+	choose(previous.Active, "relative", 400)
+	choose(previous.Active, filepath.Join(root, "missing"), 400)
+	choose(previous.Active, marker, 400)
+	choose("stale", root, 409)
+	if a.publicLocked().Config != previous.Config {
+		t.Fatal("invalid selection changed config")
+	}
+	a.mu.Lock()
+	a.busy = true
+	a.mu.Unlock()
+	choose(previous.Active, root, 409)
+	a.mu.Lock()
+	a.busy = false
+	a.mu.Unlock()
+	choose(previous.Active, root, 200)
+	canonical, e := filepath.EvalSymlinks(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	expected := previous.Config
+	expected.Workspace = canonical
+	if a.publicLocked().Config != expected {
+		t.Fatal("workspace selection changed unrelated parameters")
+	}
+	// A storage failure must leave the prior project in use.
+	a.storePath = filepath.Join(marker, "state.json")
+	choose(previous.Active, "", 500)
+	if a.publicLocked().Config != expected {
+		t.Fatal("failed save changed workspace")
+	}
+	a.storePath = ""
+	choose(previous.Active, "", 200)
+	if a.publicLocked().Config.Workspace != "" {
+		t.Fatal("clear selection failed")
+	}
+	if b, e := os.ReadFile(marker); e != nil || string(b) != "user file" {
+		t.Fatal("project content changed", e)
+	}
+}

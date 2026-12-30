@@ -184,3 +184,57 @@ func (a *App) filePickerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
+
+// Select only the current chat's folder. Validate metadata rather than
+// walking or reading any files, and commit the selection only on success.
+func (a *App) selectWorkspaceAPI(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ChatID string  `json:"chatID"`
+		Path   *string `json:"path"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Path == nil {
+		writeJSON(w, 400, map[string]string{"error": "请选择文件夹，清空路径需显式确认"})
+		return
+	}
+	a.mu.Lock()
+	chat := a.activeLocked()
+	if a.busy || a.closing || chat == nil || req.ChatID == "" || chat.ID != req.ChatID {
+		a.mu.Unlock()
+		writeJSON(w, 409, map[string]string{"error": "请在空闲的当前对话中选择工作区"})
+		return
+	}
+	old := chat.Config.Workspace
+	a.mu.Unlock()
+	path := strings.TrimSpace(*req.Path)
+	if path != "" {
+		if !filepath.IsAbs(path) {
+			writeJSON(w, 400, map[string]string{"error": "请输入本地文件夹的绝对路径"})
+			return
+		}
+		ws, err := newWorkspace(path, 5000, 5)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "无法打开此文件夹，请确认路径存在"})
+			return
+		}
+		path = ws.root
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	chat = a.activeLocked()
+	if a.busy || a.closing || chat == nil || chat.ID != req.ChatID || chat.Config.Workspace != old {
+		writeJSON(w, 409, map[string]string{"error": "对话或工作区已变更，请重新选择"})
+		return
+	}
+	if path != old {
+		chat.Config.Workspace = path
+		if err := a.saveLocked(); err != nil {
+			chat.Config.Workspace = old
+			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
+			return
+		}
+	}
+	writeJSON(w, 200, a.publicLocked())
+}
