@@ -125,3 +125,20 @@ func TestUninstallPurgedEmptyRoot(t *testing.T) {
 	}
 	assertGone(t, root)
 }
+
+func TestUninstallRejectsRedirectedAncestor(t *testing.T) {
+	target := t.TempDir()
+	data := filepath.Join(target, "TinyHelper")
+	sentinel := filepath.Join(data, "WebView", "cache")
+	writeUninstallFixture(t, sentinel)
+	parent := filepath.Join(t.TempDir(), "redirected")
+	if e := os.Symlink(target, parent); e != nil {
+		t.Skipf("symbolic link fixture unavailable: %v", e)
+	}
+	if e := cleanOwnedAppData(filepath.Join(parent, "TinyHelper"), true, ""); e == nil {
+		t.Fatal("redirected ancestor accepted")
+	}
+	if _, e := os.Stat(sentinel); e != nil {
+		t.Fatal("redirected ancestor destination was touched", e)
+	}
+}

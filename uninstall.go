@@ -69,23 +69,31 @@ func safeCleanupRoot(path string) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	link, e := isUninstallLink(path, info)
-	if e != nil {
-		return false, e
-	}
-	if link || !info.IsDir() {
-		return false, errors.New("拒绝清理被重定向的数据目录")
+	if !info.IsDir() {
+		return false, errors.New("拒绝清理非目录的数据路径")
 	}
 	abs, e := filepath.Abs(path)
 	if e != nil {
 		return false, e
 	}
-	resolved, e := filepath.EvalSymlinks(abs)
-	if e != nil {
-		return false, e
-	}
-	if !samePath(abs, resolved) {
-		return false, errors.New("拒绝递归清理经过链接重定向的目录")
+	// Windows may spell an ordinary path using an 8.3 short name.
+	// EvalSymlinks expands that spelling even when there is no link.
+	// Inspect the actual entries instead, including every ancestor.
+	for p := abs; ; p = filepath.Dir(p) {
+		info, e := os.Lstat(p)
+		if e != nil {
+			return false, e
+		}
+		link, e := isUninstallLink(p, info)
+		if e != nil {
+			return false, e
+		}
+		if link || !info.IsDir() {
+			return false, errors.New("拒绝递归清理经过链接重定向的目录")
+		}
+		if filepath.Dir(p) == p {
+			break
+		}
 	}
 	return true, nil
 }
@@ -174,6 +182,12 @@ func removeManagedFile(path string) error {
 func cleanOwnedAppData(root string, purge bool, defaultWorkspace string) error {
 	ok, e := safeCleanupRoot(root)
 	if e != nil || !ok {
+		return e
+	}
+	// Normalize ordinary short-path aliases before comparing the cache with
+	// user workspaces. The ancestry has already been checked for redirection.
+	root, e = filepath.EvalSymlinks(root)
+	if e != nil {
 		return e
 	}
 	workspaces, workspaceErr := readUninstallWorkspaces(root, defaultWorkspace)
