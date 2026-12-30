@@ -97,3 +97,19 @@ func (s *thinkSplitter) flush(thought, answer func(string)) {
 	}
 	s.pending = ""
 }
+
+// In textual-tool mode only stream ordinary prose after it can no longer
+// be the strict TOOL envelope. Fenced responses stay buffered until the
+// complete envelope is known, so tool JSON never appears as an answer.
+func mightBeTextTool(s string) bool {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	if s == "" {
+		return true
+	}
+	for _, prefix := range []string{"TOOL ", "TOOL\n", "TOOL\t", "```"} {
+		if strings.HasPrefix(s, prefix) || strings.HasPrefix(prefix, s) {
+			return true
+		}
+	}
+	return false
+}

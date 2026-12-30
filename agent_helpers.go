@@ -220,7 +220,7 @@ func explicitLocalActionRequest(prompt string) bool {
 			return false
 		}
 	}
-	for _, cue := range []string{"请用", "帮我", "保存为", "执行", "创建", "生成", "继续用命令行", "create ", "run ", "execute ", "save ", "build ", "make "} {
+	for _, cue := range []string{"请用", "帮我", "保存为", "执行", "创建", "生成", "继续用命令行", "create ", "run ", "execute ", "save ", "build ", "make ", "read ", "edit ", "change ", "modify ", "list ", "find ", "读取", "修改", "查找", "写入", "列出"} {
 		if strings.Contains(p, cue) {
 			return true
 		}
@@ -249,6 +249,46 @@ func scriptFixInScope(prompt string) bool {
 	p := strings.ToLower(prompt)
 	for _, cue := range []string{"创建", "制作", "生成", "保存", "完成", "修复", "改正", "create ", "make ", "build ", "save ", "fix ", "repair ", "complete "} {
 		if strings.Contains(p, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// Apply completion verification only to an explicit task targeting something
+// local; normal conversation, code examples and educational questions remain
+// ordinary answers. Do not infer intent from tool output.
+func localTaskTarget(prompt string) bool {
+	p := strings.ToLower(prompt)
+	for _, cue := range []string{"工作区", "文件夹", "文件", "本地", "磁盘", "终端", "命令行", "workspace", "directory", "folder", "file", "disk", "terminal", "shell", ".txt", ".py", ".go", ".json", ".md", ".csv", ".xlsx", ".blend", ".html", ".png", ".pdf", ".zip", ".js", ".ts", ".cpp", ".c "} {
+		if strings.Contains(p, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+const textEnvelopeRepairHint = ` Tool format rejected; no action executed. For the requested action return a single line starting TOOL then one JSON object with quoted keys (e.g. TOOL {"op":"read","path":"note.txt"}). No apologies, code fences, function syntax, extra calls or invented results. Stop after the object and wait for TOOL RESULT. The example illustrates syntax only.`
+
+// Reject rather than execute prose that contains a tool marker. In an
+// explicit local task, a bounded correction may ask the model to emit its
+// intended call in the real protocol; never extract executable JSON from prose.
+func textMarkerInProse(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "TOOL" || strings.HasPrefix(line, "TOOL ") || strings.HasPrefix(line, "TOOL\t") {
+			return true
+		}
+	}
+	return false
+}
+
+const lookupRepairHint = " The last search found matches, but its output only contains matching lines. If your answer lacks the requested information, read the identified file to obtain actual evidence. Do not invent values or claim completion without evidence."
+
+func searchResultHandoff(reply string) bool {
+	r := strings.ToLower(reply)
+	for _, cue := range []string{"not present in the search result", "not included in the search result", "not shown in the search result", "not available in the search result", "search result does not contain", "搜索结果中没有", "搜索结果未包含", "搜索结果中未显示", "搜索结果不包含", "搜索结果中不存在"} {
+		if strings.Contains(r, cue) {
 			return true
 		}
 	}

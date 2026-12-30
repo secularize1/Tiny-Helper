@@ -86,6 +86,26 @@ func groupEnd(messages []Message, start int) int {
 	return end
 }
 
+// A completed single mutation can be represented by its actual outcome
+// instead of replaying a giant write_file payload. Only do this as a last
+// resort; do not drop reads, failed/unknown actions or mixed tool batches.
+func compactableMutation(group []Message) bool {
+	if len(group) != 2 || group[0].Role != "assistant" {
+		return false
+	}
+	var args ToolArgs
+	var err error
+	if len(group[0].ToolCalls) == 1 && group[0].Content == "" && group[1].Role == "tool" && group[1].ToolID == group[0].ToolCalls[0].ID {
+		args, err = decodeNativeCall(group[0].ToolCalls[0])
+	} else if textResult(group, 1) {
+		args, _, err = parseTextTool(group[0].Content)
+	} else {
+		return false
+	}
+	result := strings.TrimPrefix(group[1].Content, "TOOL RESULT\n")
+	return err == nil && (args.Op == "write" || args.Op == "edit") && strings.HasPrefix(result, "OK:") && len(toolLedger(group)) == 1
+}
+
 // Keep the exact current user request and the newest complete tool group.
 // Trim older results selectively before touching the newest result. Every
 // retained call keeps its own result and verbatim function arguments.
@@ -162,6 +182,16 @@ func compact(history, current []Message, c Config, target int, hint ...string) (
 	}
 	for _, limit := range []int{1800, 600, 160} {
 		trim(newest, len(cur), limit, effective)
+	}
+	if total > effective && curStart == newest && compactableMutation(current[newest:]) {
+		for i := newest; i < len(cur); i++ {
+			total -= cc[i]
+		}
+		omitted = append(omitted, current[newest:]...)
+		omittedCurrent = append(omittedCurrent, current[newest:]...)
+		curStart = len(cur)
+		currentOmitted = true
+		effective = target - 128
 	}
 	removed := hStart + curStart - 1
 	for i := curStart; i < len(trimmed); i++ {

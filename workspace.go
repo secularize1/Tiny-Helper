@@ -921,8 +921,30 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 		} else if existed || !os.IsNotExist(err) {
 			return "ERROR: file changed while awaiting approval"
 		}
-		e = atomicWrite(path, newText, mode)
+		e = atomicWriteChecked(path, newText, mode, func() error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			resolved, err := w.resolve(a.Path, a.Op == "write")
+			if err != nil || resolved != path {
+				return errors.New("target changed before commit")
+			}
+			check, err := readText(path, 2<<20)
+			if existed {
+				if err != nil || check != old {
+					return errors.New("file changed before commit")
+				}
+			} else if err == nil || !os.IsNotExist(err) {
+				return errors.New("file appeared before commit")
+			}
+			return nil
+		})
 		if e == nil {
+			actual, err := readText(path, 2<<20)
+			if err != nil || actual != newText {
+				return "ERROR: write may have occurred but exact bytes could not be verified; inspect file before retry"
+			}
+
 			rel, err := filepath.Rel(w.root, path)
 			if err != nil {
 				rel = a.Path
@@ -936,7 +958,7 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 				onChange[0](rel, change, detail)
 			}
 		}
-		out = fmt.Sprintf("OK: %s updated (%d bytes; %s).", a.Path, len(newText), fileEnding(newText))
+		out = fmt.Sprintf("OK: %s updated (%d bytes; %s; read-back verified).", a.Path, len(newText), fileEnding(newText))
 	}
 	if e != nil {
 		return "ERROR: " + e.Error()

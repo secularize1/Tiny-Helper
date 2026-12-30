@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -36,7 +39,14 @@ func decodeNativeCall(call Call) (ToolArgs, error) {
 func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 	var a ToolArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
+		a = ToolArgs{Op: forced}
 		return a, errors.New("invalid workspace JSON object")
+	}
+	if err := uniqueToolKeys(raw); err != nil {
+		if forced != "" {
+			a.Op = forced
+		}
+		return a, err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
@@ -86,7 +96,17 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 			return a, errors.New("run requires command or program,args")
 		}
 		return a, nil
-	case "list", "glob", "read", "search":
+	case "read":
+		if !hasString(fields, "path") || strings.TrimSpace(a.Path) == "" {
+			return a, errors.New("read requires a file path")
+		}
+		return a, nil
+	case "search":
+		if !hasString(fields, "query") || strings.TrimSpace(a.Query) == "" {
+			return a, errors.New("search requires a nonempty query")
+		}
+		return a, nil
+	case "list", "glob":
 		return a, nil
 	case "write":
 		if strings.TrimSpace(a.Path) == "" || !hasString(fields, "text") {
@@ -114,6 +134,63 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 		return a, errors.New("unknown workspace operation")
 	}
 	return a, nil
+}
+
+// Reject ambiguous duplicate keys (including case aliases accepted by
+// encoding/json) before a file or command argument is interpreted. Keep
+// nesting bounded; raw file contents are JSON strings, not parsed as objects.
+func uniqueToolKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var visit func(int) error
+	visit = func(depth int) error {
+		if depth > 32 {
+			return errors.New("tool JSON nesting too deep")
+		}
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		d, ok := t.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch d {
+		case '{':
+			keys := map[string]bool{}
+			for dec.More() {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, ok := key.(string)
+				if !ok {
+					return errors.New("invalid tool JSON key")
+				}
+				name = strings.ToLower(name)
+				if keys[name] {
+					return errors.New("duplicate tool JSON key; no action executed")
+				}
+				keys[name] = true
+				if err := visit(depth + 1); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for dec.More() {
+				if err := visit(depth + 1); err != nil {
+					return err
+				}
+			}
+		default:
+			return errors.New("invalid tool JSON")
+		}
+		_, err = dec.Token()
+		return err
+	}
+	if err := visit(0); err != nil {
+		return errors.New("invalid or ambiguous workspace JSON object: " + err.Error())
+	}
+	return nil
 }
 
 type fileIssue struct {
@@ -203,6 +280,13 @@ type workflowEvidence struct {
 	commandFailed         bool
 	scriptException       bool
 	calls                 int
+	succeeded             int
+	failed                int
+	lastFailed            bool
+	searchNeedsFollowup   bool
+	failedSignatures      map[string]int
+	deniedSignatures      map[string]bool
+	repeatedFailure       bool
 	failedInvocation      string
 	changedAfterException bool
 	unchangedRetries      int
@@ -214,8 +298,46 @@ func (w workflowEvidence) unchangedScriptRetry(a ToolArgs) bool {
 	return a.Op == "run" && w.scriptException && !w.changedAfterException && w.failedInvocation == toolDetail(a)
 }
 
+func actionSignature(a ToolArgs) string {
+	if a.Op != "run" {
+		a.Path = mutationKey(a.Path)
+	}
+	raw, _ := json.Marshal(a)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func (w workflowEvidence) deniedBefore(a ToolArgs) bool {
+	return w.deniedSignatures[actionSignature(a)]
+}
+
 func (w *workflowEvidence) record(a ToolArgs, result string) {
 	w.calls++
+	failed := strings.HasPrefix(result, "ERROR:") || strings.HasPrefix(result, "DENIED:") || (a.Op == "run" && !strings.HasPrefix(result, "Exit 0"))
+	w.lastFailed = failed
+	w.searchNeedsFollowup = a.Op == "search" && !failed && strings.Contains(result, " hits in ") && !strings.HasPrefix(result, "0 hits")
+
+	if failed {
+		w.failed++
+		if w.failedSignatures == nil {
+			w.failedSignatures = map[string]int{}
+		}
+		key := actionSignature(a)
+		if strings.HasPrefix(result, "DENIED:") {
+			if w.deniedSignatures == nil {
+				w.deniedSignatures = map[string]bool{}
+			}
+			w.deniedSignatures[key] = true
+		}
+		w.failedSignatures[key]++
+		if w.failedSignatures[key] >= 3 {
+			w.repeatedFailure = true
+		}
+	} else {
+		w.succeeded++
+		if a.Op == "write" || a.Op == "edit" || a.Op == "run" {
+			w.failedSignatures = nil
+		}
+	}
 	if a.Op == "read" && strings.HasPrefix(result, "ERROR: file not found.") {
 		key := mutationKey(a.Path)
 		if key == w.missing {
@@ -244,10 +366,15 @@ func (w *workflowEvidence) record(a ToolArgs, result string) {
 		w.unchangedRetries = 0
 	}
 }
-func (w workflowEvidence) stuck() bool { return w.misses >= 3 || w.unchangedRetries >= 2 }
+func (w workflowEvidence) stuck() bool {
+	return w.misses >= 3 || w.unchangedRetries >= 2 || w.repeatedFailure
+}
 func (w workflowEvidence) stuckSummary() string {
 	if w.unchangedRetries >= 2 {
 		return "脚本异常后连续请求未修改的相同命令，已暂停重复执行；请先修正脚本。"
+	}
+	if w.repeatedFailure && w.misses < 3 {
+		return "相同工具操作多次失败，已暂停重复执行；请先检查实际错误结果。"
 	}
 	return "同一文件连续不存在：" + capText(w.missing, 120) + "。已暂停重复读取；如需新建，请使用写入工具。"
 }

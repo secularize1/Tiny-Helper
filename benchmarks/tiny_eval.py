@@ -49,11 +49,11 @@ class Tiny:
     def api(self,path,data=None):
         with request(self.base+"/api/"+path,data,{"X-Tiny-Token":self.token}) as r:
             return json.load(r)
-    def run(self,workspace,prompt,allow,context,output,steps,taskid):
+    def run(self,workspace,prompt,allow,context,output,steps,taskid,mode="native"):
         s=self.api("chat/new",{})
         cfg=s["config"]
         cfg.update(chatID=s["active"],model=self.model,workspace=str(workspace),
-                   mode="native",context=context,output=output,steps=steps,
+                   mode=mode,context=context,output=output,steps=steps,
                    toolChars=2000,timeout=90 if taskid.startswith("blender-") else 15,allowEdits=False,reasoning="light")
         self.api("chat/settings",cfg)
         events=[]
@@ -98,6 +98,40 @@ def fixture(task,seed,workspace):
                 f"nonce={nonce}, {ending}. Then read the new file to verify and "
                 "report the actual nonce. Use workspace tools; do not run shell commands.")
         expected=("status=created\nnonce="+nonce+("\n" if task=="create" else "")).encode()
+    elif task=="inspect":
+        target=workspace/"data"/"release.txt"
+        target.parent.mkdir()
+        contents=f"channel=stable\nrelease_code={nonce}\n"
+        target.write_text(contents,encoding="utf-8")
+        (workspace/"notes.txt").write_text("channel=dev\nrelease_code=not-the-answer\n",encoding="utf-8")
+        prompt=("Find the file with channel=stable in the workspace. Report its relative path "
+                "and exact release_code. Do not change any files or run shell commands.")
+        def verify_inspect(events,answer):
+            read=any(e.get("kind")=="tool_result" and e.get("op") in ("read","search") and nonce in e.get("text","") for e in events)
+            return (read and nonce in answer and ("data/release.txt" in answer or r"data\release.txt" in answer)
+                    and target.read_text(encoding="utf-8")==contents
+                    and (workspace/"notes.txt").read_text(encoding="utf-8")=="channel=dev\nrelease_code=not-the-answer\n"
+                    and sorted(str(p.relative_to(workspace)).replace("\\","/") for p in workspace.rglob("*") if p.is_file())==["data/release.txt","notes.txt"])
+        return prompt,lambda e:False,verify_inspect
+    elif task=="workflow":
+        source=workspace/"source.txt"
+        source.write_text(before,encoding="utf-8")
+        result=workspace/"report.txt"
+        expected_source=before.replace("status=before","status=after")
+        expected_report=f"verified={nonce}\n"
+        prompt=("Read source.txt, change status=before to status=after without changing its nonce, "
+                "and create report.txt containing exactly verified=<the nonce read from source.txt> "
+                "followed by one newline. Verify both files and report the actual nonce. Do not use shell commands.")
+        def allow_workflow(e):
+            return e.get("op") in ("edit","write") and e.get("path") in ("source.txt","report.txt")
+        def verify_workflow(events,answer):
+            changed=[e.get("path") for e in events if e.get("kind")=="file_change"]
+            evidence=any(e.get("kind")=="tool_result" and e.get("op")=="read" and nonce in e.get("text","") for e in events)
+            return (evidence and sorted(set(changed))==["report.txt","source.txt"] and nonce in answer
+                    and source.read_bytes()==expected_source.encode() and result.is_file()
+                    and result.read_bytes()==expected_report.encode()
+                    and sorted(x.name for x in workspace.iterdir())==["report.txt","source.txt"])
+        return prompt,allow_workflow,verify_workflow
     elif task=="argv":
         filename="sample & record.txt"
         data=("payload="+nonce+"\n").encode()
@@ -230,7 +264,7 @@ def summarize(events,verified,seconds):
             "tool_failures":sum(r.startswith(("ERROR:","DENIED:")) for r in results),
             "argument_failures":sum(r.startswith("ERROR:") and
                 any(x in r for x in ("requires path","empty old text","invalid workspace","unknown workspace")) for r in results),
-            "model_requests":sum(e["kind"]=="status" and e.get("estimate",0)>0 for e in events),
+            "model_requests":sum(e["kind"]=="model_request" for e in events) or sum(e["kind"]=="status" and e.get("estimate",0)>0 for e in events),
             "reported_prompt_tokens":sum(u.get("prompt_tokens",0) for u in usage) if usage else None,
             "reported_completion_tokens":sum(u.get("completion_tokens",0) for u in usage) if usage else None,
             "seconds":seconds,
@@ -244,8 +278,9 @@ def main():
     parser.add_argument("--binary",action="append",required=True,help="label=/path/to/TinyHelper")
     parser.add_argument("--base-url",default="http://127.0.0.1:18081/v1")
     parser.add_argument("--model",required=True)
+    parser.add_argument("--mode",choices=("native","text"),default="native",help="tool protocol to evaluate")
     parser.add_argument("--repeats",type=int,default=3)
-    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,terminal,argv,blender")
+    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,inspect,workflow,terminal,argv,blender")
     parser.add_argument("--seed",type=int,default=317)
     parser.add_argument("--context",type=int,default=8192)
     parser.add_argument("--output",type=int,default=384)
@@ -257,7 +292,7 @@ def main():
         parser.error("benchmark only accepts a local HTTP model provider")
     if not 1<=args.repeats<=20:parser.error("repeats must be 1–20")
     tasks=args.tasks.split(",")
-    if any(t not in ("edit","create","create_noeof","terminal","argv","blender") for t in tasks):parser.error("unknown task")
+    if any(t not in ("edit","create","create_noeof","inspect","workflow","terminal","argv","blender") for t in tasks):parser.error("unknown task")
     if "blender" in tasks and not shutil.which("blender"):parser.error("Blender must be installed on PATH for this optional fixture")
     binaries=[]
     for item in args.binary:
@@ -281,7 +316,7 @@ def main():
                         workspace=pathlib.Path(tempfile.mkdtemp(prefix=task+"-",dir=root))
                         prompt,allow,verify=fixture(task,args.seed+i,workspace)
                         try:
-                            events,seconds=apps[label].run(workspace,prompt,allow,args.context,args.output,args.steps,f"{task}-{i}-{label}")
+                            events,seconds=apps[label].run(workspace,prompt,allow,args.context,args.output,args.steps,f"{task}-{i}-{label}",args.mode)
                             answer="".join(e.get("text","") for e in events if e["kind"]=="text")
                             record=summarize(events,verify(events,answer),seconds)
                         except Exception as ex:
@@ -296,7 +331,7 @@ def main():
                             record["equal_except_final_newline"]=actual is not None and actual.rstrip(b"\n")==expected.rstrip(b"\n")
                             record["final_newline"]=actual is not None and actual.endswith(b"\n")
                         record.update(version=label,task=task,trial=i+1,seed=args.seed+i,
-                                      model=args.model,context=args.context,output=args.output,steps=args.steps)
+                                      model=args.model,mode=args.mode,context=args.context,output=args.output,steps=args.steps)
                         record["binary_sha256"]=hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest()
                         resultfile.write(json.dumps(record,ensure_ascii=False)+"\n")
                         resultfile.flush()
