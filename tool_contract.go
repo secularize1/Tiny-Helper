@@ -43,6 +43,11 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 		v := m[k]
 		return len(v) > 0 && v[0] == '"'
 	}
+	if value, present := fields["final_newline"]; present {
+		if a.Op != "write" || (string(value) != "true" && string(value) != "false") {
+			return a, errors.New("final_newline must be an explicit boolean for write_file only; no changes written")
+		}
+	}
 	pairOK := func(m map[string]json.RawMessage, old string) bool {
 		return hasString(m, "old") && old != "" && hasString(m, "new")
 	}

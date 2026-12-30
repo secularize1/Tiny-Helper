@@ -32,19 +32,20 @@ type EditChange struct {
 	New string `json:"new"`
 }
 type ToolArgs struct {
-	Depth   int          `json:"depth"`
-	Filter  string       `json:"filter"`
-	Regex   bool         `json:"regex"`
-	Edits   []EditChange `json:"edits"`
-	Op      string       `json:"op"`
-	Path    string       `json:"path"`
-	Start   int          `json:"start"`
-	End     int          `json:"end"`
-	Query   string       `json:"query"`
-	Text    string       `json:"text"`
-	Old     string       `json:"old"`
-	New     string       `json:"new"`
-	Command string       `json:"command"`
+	Depth        int          `json:"depth"`
+	Filter       string       `json:"filter"`
+	Regex        bool         `json:"regex"`
+	Edits        []EditChange `json:"edits"`
+	Op           string       `json:"op"`
+	Path         string       `json:"path"`
+	Start        int          `json:"start"`
+	End          int          `json:"end"`
+	Query        string       `json:"query"`
+	Text         string       `json:"text"`
+	FinalNewline *bool        `json:"final_newline,omitempty"`
+	Old          string       `json:"old"`
+	New          string       `json:"new"`
+	Command      string       `json:"command"`
 }
 type Approve func(string, string, string) bool
 
@@ -698,11 +699,37 @@ func toolDetail(a ToolArgs) string {
 		}
 		return capText("Replace:\n"+a.Old+"\nWith:\n"+a.New, 600)
 	case "write":
+		if a.FinalNewline != nil {
+			return capText(fmt.Sprintf("Final newline: %t\n", *a.FinalNewline)+effectiveWriteText(a), 600)
+		}
 		return capText(a.Text, 600)
 	default:
 		return a.Path
 	}
 }
+
+// Raw write is the default. Change file endings only when the tool call
+// explicitly opts into a policy; preview and commit use the same exact bytes.
+func effectiveWriteText(a ToolArgs) string {
+	text := a.Text
+	if a.FinalNewline == nil {
+		return text
+	}
+	if !*a.FinalNewline {
+		return strings.TrimRight(text, "\r\n")
+	}
+	if strings.HasSuffix(text, "\n") {
+		return text
+	}
+	if strings.HasSuffix(text, "\r") {
+		return text + "\n"
+	}
+	if strings.Contains(text, "\r\n") && strings.Count(text, "\n") == strings.Count(text, "\r\n") {
+		return text + "\r\n"
+	}
+	return text + "\n"
+}
+
 func fileEnding(text string) string {
 	if text == "" {
 		return "empty file"
@@ -770,7 +797,7 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 		} else if !os.IsNotExist(err) || a.Op == "edit" {
 			return "ERROR: " + err.Error()
 		}
-		newText := a.Text
+		newText := effectiveWriteText(a)
 		if a.Op == "edit" {
 			newText, e = applyEdits(old, a)
 			if e != nil {

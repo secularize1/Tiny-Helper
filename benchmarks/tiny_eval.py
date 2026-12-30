@@ -91,11 +91,12 @@ def fixture(task,seed,workspace):
                 "Report the actual nonce from the file. Use the workspace tools to perform "
                 "this task, do not merely describe it. Do not run shell commands.")
         expected=before.replace("status=before","status=after").encode()
-    elif task=="create":
+    elif task in ("create","create_noeof"):
+        ending="ending with a newline" if task=="create" else "with no final newline"
         prompt=(f"Create a new file probe.txt containing exactly two lines: status=created and "
-                f"nonce={nonce}, ending with a newline. Then read the new file to verify and "
+                f"nonce={nonce}, {ending}. Then read the new file to verify and "
                 "report the actual nonce. Use workspace tools; do not run shell commands.")
-        expected=("status=created\nnonce="+nonce+"\n").encode()
+        expected=("status=created\nnonce="+nonce+("\n" if task=="create" else "")).encode()
     elif task=="terminal":
         a,b=rng.randint(11,30),rng.randint(11,30)
         command=f"python3 -c 'print({a}*{b})'"
@@ -133,6 +134,9 @@ def summarize(events,verified,seconds):
     return {"verified":bool(verified),"pass":bool(verified and completed),
             "reported_complete":completed,"false_complete":completed and not verified,
             "tool_calls":sum(e["kind"]=="tool" for e in events),
+            "explicit_eof_policies":[e["text"].splitlines()[0].split(": ",1)[1]
+                for e in events if e.get("kind")=="tool" and e.get("op")=="write"
+                and e.get("text","").startswith("Final newline: ")],
             "tool_failures":sum(r.startswith(("ERROR:","DENIED:")) for r in results),
             "argument_failures":sum(r.startswith("ERROR:") and
                 any(x in r for x in ("requires path","empty old text","invalid workspace","unknown workspace")) for r in results),
@@ -149,7 +153,7 @@ def main():
     parser.add_argument("--base-url",default="http://127.0.0.1:18081/v1")
     parser.add_argument("--model",required=True)
     parser.add_argument("--repeats",type=int,default=3)
-    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,terminal")
+    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,terminal")
     parser.add_argument("--seed",type=int,default=317)
     parser.add_argument("--context",type=int,default=8192)
     parser.add_argument("--output",type=int,default=384)
@@ -161,7 +165,7 @@ def main():
         parser.error("benchmark only accepts a local HTTP model provider")
     if not 1<=args.repeats<=20:parser.error("repeats must be 1–20")
     tasks=args.tasks.split(",")
-    if any(t not in ("edit","create","terminal") for t in tasks):parser.error("unknown task")
+    if any(t not in ("edit","create","create_noeof","terminal") for t in tasks):parser.error("unknown task")
     binaries=[]
     for item in args.binary:
         label,sep,binary=item.partition("=")
@@ -189,10 +193,10 @@ def main():
                             record=summarize(events,verify(events,answer),seconds)
                         except Exception as ex:
                             record={"verified":False,"pass":False,"false_complete":False,"error":str(ex)}
-                        if task in ("edit","create"):
+                        if task in ("edit","create","create_noeof"):
                             target=workspace/"probe.txt"
                             nonce="N-"+format(random.Random(args.seed+i).getrandbits(32),"08x")
-                            expected=("status="+("after" if task=="edit" else "created")+"\nnonce="+nonce+"\n").encode()
+                            expected=("status="+("after" if task=="edit" else "created")+"\nnonce="+nonce+("" if task=="create_noeof" else "\n")).encode()
                             actual=target.read_bytes() if target.is_file() else None
                             record["file_exists"]=actual is not None
                             record["exact_file_bytes"]=actual==expected

@@ -362,3 +362,69 @@ func TestStderrWithZeroExitIsVisible(t *testing.T) {
 		t.Fatal("stderr alone is not a nonzero exit")
 	}
 }
+
+func TestExplicitFinalNewlinePolicy(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		text, want string
+		flag       *bool
+	}{
+		{"old", "old", nil}, {"old\n\n", "old\n\n", nil},
+		{"old", "old\n", &yes}, {"", "\n", &yes}, {"old\n", "old\n", &yes},
+		{"one\r\ntwo", "one\r\ntwo\r\n", &yes}, {"one\r", "one\r\n", &yes},
+		{"old\r\n\r\n", "old", &no}, {"old\n", "old", &no}, {"old  ", "old  ", &no},
+	} {
+		if got := effectiveWriteText(ToolArgs{Text: tc.text, FinalNewline: tc.flag}); got != tc.want {
+			t.Errorf("%q => %q want %q", tc.text, got, tc.want)
+		}
+	}
+	for _, raw := range []string{
+		`{"op":"write","path":"a","text":"a","final_newline":null}`,
+		`{"op":"write","path":"a","text":"a","final_newline":"true"}`,
+		`{"op":"edit","path":"a","old":"a","new":"b","final_newline":true}`,
+		`{"op":"read","path":"a","final_newline":false}`,
+	} {
+		if _, e := decodeWorkspaceArgs([]byte(raw)); e == nil {
+			t.Fatalf("accepted invalid ending: %s", raw)
+		}
+	}
+	root := t.TempDir()
+	w, e := newWorkspace(root, 2000, 10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	call := Call{Function: Function{Name: "write_file", Arguments: `{"path":"a.txt","text":"alpha","final_newline":true}`}}
+	a, e := decodeNativeCall(call)
+	if e != nil {
+		t.Fatal(e)
+	}
+	file := filepath.Join(root, "a.txt")
+	out := w.execute(context.Background(), a, false, func(op, path, detail string) bool {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatal("file changed before approval")
+		}
+		if strings.Contains(detail, "无末尾换行") {
+			t.Fatal("preview differs from required ending")
+		}
+		return true
+	})
+	got, _ := os.ReadFile(file)
+	if string(got) != "alpha\n" || !strings.Contains(out, "ends with newline") {
+		t.Fatalf("unexpected write bytes %q: %s", got, out)
+	}
+	a.FinalNewline = &no
+	out = w.execute(context.Background(), a, false, func(op, path, detail string) bool {
+		old, _ := os.ReadFile(file)
+		if string(old) != "alpha\n" {
+			t.Fatal("changed before approval")
+		}
+		if !strings.Contains(detail, "无末尾换行") {
+			t.Fatal("preview missing exact ending")
+		}
+		return false
+	})
+	got, _ = os.ReadFile(file)
+	if string(got) != "alpha\n" || !strings.HasPrefix(out, "DENIED:") {
+		t.Fatal("denial did not preserve exact bytes")
+	}
+}
