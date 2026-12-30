@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ type Workspace struct {
 	root     string
 	maxChars int
 	timeout  time.Duration
+	onUndo   func(UndoCandidate) string
 }
 type EditChange struct {
 	Old string `json:"old"`
@@ -61,7 +63,7 @@ func newWorkspace(raw string, limit, seconds int) (*Workspace, error) {
 	if e != nil || !info.IsDir() {
 		return nil, errors.New("工作目录不存在或不是目录")
 	}
-	return &Workspace{abs, limit, time.Duration(seconds) * time.Second}, nil
+	return &Workspace{root: abs, maxChars: limit, timeout: time.Duration(seconds) * time.Second}, nil
 }
 func secretName(n string) bool {
 	n = strings.ToLower(n)
@@ -486,6 +488,14 @@ func applyEdits(source string, a ToolArgs) (string, error) {
 	return text, nil
 }
 func atomicWrite(path, content string, mode fs.FileMode) error {
+	return atomicWriteChecked(path, content, mode, nil)
+}
+func atomicWriteChecked(path, content string, mode fs.FileMode, check func() error) error {
+	if check != nil {
+		if e := check(); e != nil {
+			return e
+		}
+	}
 	if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
 		return e
 	}
@@ -507,6 +517,11 @@ func atomicWrite(path, content string, mode fs.FileMode) error {
 	}
 	if e != nil {
 		return e
+	}
+	if check != nil {
+		if e = check(); e != nil {
+			return e
+		}
 	}
 	return os.Rename(name, path)
 }
@@ -724,12 +739,19 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			return "ERROR: file changed while awaiting approval"
 		}
 		e = atomicWrite(path, newText, mode)
-		if e == nil && len(onChange) > 0 && onChange[0] != nil {
+		if e == nil {
 			rel, err := filepath.Rel(w.root, path)
 			if err != nil {
 				rel = a.Path
 			}
-			onChange[0](filepath.ToSlash(rel), change, detail)
+			rel = filepath.ToSlash(rel)
+			if w.onUndo != nil {
+				afterInfo, _ := snapshotFileInfo(path)
+				change.UndoID = w.onUndo(UndoCandidate{Root: w.root, Path: rel, Before: old, AfterHash: sha256.Sum256([]byte(newText)), AfterInfo: afterInfo, BeforeMode: mode, Existed: existed})
+			}
+			if len(onChange) > 0 && onChange[0] != nil {
+				onChange[0](rel, change, detail)
+			}
 		}
 		out = fmt.Sprintf("OK: %s updated (%d bytes).", a.Path, len(newText))
 	}

@@ -61,6 +61,7 @@ type PublicState struct {
 	Events   []Event         `json:"events"`
 	Busy     bool            `json:"busy"`
 	RunID    string          `json:"runID,omitempty"`
+	UndoIDs  []string        `json:"undoIDs,omitempty"`
 }
 
 func defaultConfig() Config {
@@ -193,6 +194,7 @@ func (a *App) publicLocked() PublicState {
 	if c := a.activeLocked(); c != nil {
 		p.Config = safeConfig(c.Config)
 		p.Events = append(p.Events, c.Events...)
+		p.UndoIDs = a.undoIDsLocked(c)
 	}
 	return p
 }
@@ -299,6 +301,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			return
 		}
 		a.syncChatLocked()
+		a.clearChatUndoLocked(req.ID)
 		for i, c := range a.state.Chats {
 			if c.ID == req.ID {
 				a.state.Chats = append(a.state.Chats[:i], a.state.Chats[i+1:]...)

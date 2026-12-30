@@ -6,11 +6,12 @@ import (
 )
 
 type FileChange struct {
-	Created   bool `json:"created,omitempty"`
-	Exact     bool `json:"exact"`
-	Added     int  `json:"added"`
-	Removed   int  `json:"removed"`
-	Truncated bool `json:"truncated,omitempty"`
+	UndoID    string `json:"undoID,omitempty"`
+	Created   bool   `json:"created,omitempty"`
+	Exact     bool   `json:"exact"`
+	Added     int    `json:"added"`
+	Removed   int    `json:"removed"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 type diffLine struct {
 	kind byte
