@@ -126,7 +126,7 @@ func TestReasoningModes(t *testing.T) {
 		cfg.Model = "m"
 		cfg.Mode = "chat"
 		cfg.Output = 128
-		if _, _, _, e := a.completion(context.Background(), cfg, []Message{{Role: "user", Content: "hello"}}, func(Event) {}, false); e != nil {
+		if _, _, _, e := a.completion(context.Background(), cfg, []Message{{Role: "user", Content: "hello"}}, func(Event) {}); e != nil {
 			t.Fatal(e)
 		}
 	}

@@ -147,10 +147,7 @@ func trimOldTurns(messages []Message) []Message {
 	// Keep the most recent complete turns. Never discard the entire latest
 	// task merely because a long agent run reached 240 message entries.
 	for len(messages) > 240 {
-		next := 1
-		for next < len(messages) && (messages[next].Role != "user" || strings.HasPrefix(messages[next].Content, "TOOL RESULT\n")) {
-			next++
-		}
+		next := nextTurn(messages, 0)
 		if next >= len(messages) {
 			break
 		}

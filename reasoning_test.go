@@ -31,7 +31,7 @@ func TestProviderReasoningStreamsSeparately(t *testing.T) {
 		if ev.Kind == "reasoning_end" {
 			ended = true
 		}
-	}, false)
+	})
 	if e != nil || !ended || reasoning.String() != "Reason A and B" || answer.String() != "Final answer" || m.Content != "Final answer" || u.Completion != 20 {
 		t.Fatalf("%v %v %q %q %+v", e, ended, reasoning.String(), answer.String(), m)
 	}
@@ -49,7 +49,7 @@ func TestReasoningNonStreamAndAlias(t *testing.T) {
 		if ev.Kind == "reasoning" {
 			reasoning += ev.Text
 		}
-	}, false)
+	})
 	if e != nil || reasoning != "provider text" || m.Content != "Answer" {
 		t.Fatalf("%v %q %+v", e, reasoning, m)
 	}
@@ -83,7 +83,7 @@ func TestOnlyReasoningExhausted(t *testing.T) {
 	defer p.Close()
 	a := newApp()
 	c := Config{BaseURL: p.URL, Model: "m", Mode: "chat", Output: 128}
-	_, _, _, e := a.completion(context.Background(), c, []Message{{Role: "user", Content: "x"}}, func(ev Event) {}, false)
+	_, _, _, e := a.completion(context.Background(), c, []Message{{Role: "user", Content: "x"}}, func(ev Event) {})
 	if e == nil || !strings.Contains(e.Error(), "输出预算") {
 		t.Fatal(e)
 	}

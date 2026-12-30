@@ -202,7 +202,7 @@ func TestNoToolOnIncompleteStream(t *testing.T) {
 	defer p.Close()
 	a := newApp()
 	c := Config{BaseURL: p.URL, Model: "m", Mode: "native", Output: 128}
-	if _, _, _, e := a.completion(context.Background(), c, []Message{{Role: "user", Content: "x"}}, func(Event) {}, false); e == nil {
+	if _, _, _, e := a.completion(context.Background(), c, []Message{{Role: "user", Content: "x"}}, func(Event) {}); e == nil {
 		t.Fatal("incomplete stream accepted")
 	}
 }
@@ -236,7 +236,7 @@ func TestPlainChatNoTools(t *testing.T) {
 	defer p.Close()
 	a := newApp()
 	c := Config{BaseURL: p.URL, Model: "x", Mode: "chat", Output: 256}
-	m, _, _, e := a.completion(context.Background(), c, []Message{{Role: "user", Content: "Hi"}}, func(Event) {}, false)
+	m, _, _, e := a.completion(context.Background(), c, []Message{{Role: "user", Content: "Hi"}}, func(Event) {})
 	if e != nil || m.Content != "Hi" {
 		t.Fatal(m, e)
 	}
