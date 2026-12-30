@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	slashpath "path"
@@ -574,12 +575,44 @@ type stderrOutput struct {
 
 func (o *stderrOutput) Write(p []byte) (int, error) { o.count += len(p); return o.target.Write(p) }
 
+// Preserve ordinary system proxy routing for approved shell commands,
+// without making credential-bearing proxy URLs available to the model's
+// subprocess. The application's network access policy remains in force.
+func safeProxyVariable(key, value string) bool {
+	key = strings.ToUpper(key)
+	if len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+		return false
+	}
+	if key == "NO_PROXY" {
+		return !strings.Contains(value, "@")
+	}
+	if key != "HTTP_PROXY" && key != "HTTPS_PROXY" && key != "ALL_PROXY" {
+		return false
+	}
+	if value == "" {
+		return true
+	}
+	raw := value
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h", "socks4", "socks4a":
+		return true
+	}
+	return false
+}
+
 func minimalEnv() []string {
 	allow := map[string]bool{"PATH": true, "HOME": true, "USERPROFILE": true, "SYSTEMROOT": true, "WINDIR": true, "COMSPEC": true, "PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "LOCALAPPDATA": true, "APPDATA": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "GOPATH": true, "GOROOT": true, "HOMEDRIVE": true, "HOMEPATH": true, "USERNAME": true, "USERDOMAIN": true, "PROCESSOR_ARCHITECTURE": true, "NUMBER_OF_PROCESSORS": true, "PSMODULEPATH": true}
 	var out []string
 	for _, entry := range os.Environ() {
-		k, _, _ := strings.Cut(entry, "=")
-		if allow[strings.ToUpper(k)] {
+		k, value, _ := strings.Cut(entry, "=")
+		if allow[strings.ToUpper(k)] || safeProxyVariable(k, value) {
 			out = append(out, entry)
 		}
 	}
@@ -670,6 +703,15 @@ func toolDetail(a ToolArgs) string {
 		return a.Path
 	}
 }
+func fileEnding(text string) string {
+	if text == "" {
+		return "empty file"
+	}
+	if strings.HasSuffix(text, "\n") {
+		return "ends with newline"
+	}
+	return "no final newline"
+}
 func (w *Workspace) execute(ctx context.Context, a ToolArgs, allowEdits bool, approve Approve) string {
 	return w.executeWithProgress(ctx, a, allowEdits, approve, nil)
 }
@@ -736,7 +778,7 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			}
 		}
 		if existed && newText == old {
-			return fmt.Sprintf("OK: %s unchanged (already matches requested content).", a.Path)
+			return fmt.Sprintf("OK: %s unchanged (already matches requested content; %s).", a.Path, fileEnding(newText))
 		}
 		if len(newText) > 2<<20 {
 			return "ERROR: output file too large"
@@ -780,7 +822,7 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 				onChange[0](rel, change, detail)
 			}
 		}
-		out = fmt.Sprintf("OK: %s updated (%d bytes).", a.Path, len(newText))
+		out = fmt.Sprintf("OK: %s updated (%d bytes; %s).", a.Path, len(newText), fileEnding(newText))
 	}
 	if e != nil {
 		return "ERROR: " + e.Error()

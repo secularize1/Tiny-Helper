@@ -261,7 +261,14 @@ func TestWriteFileContractAndMissingRead(t *testing.T) {
 	if _, e = decodeNativeCall(mk(`{"path":"new.py"}`)); e == nil {
 		t.Fatal("missing text accepted")
 	}
-	if res := w.execute(context.Background(), a, false, func(string, string, string) bool { return true }); !strings.HasPrefix(res, "OK:") {
+	if res := w.execute(context.Background(), a, false, func(string, string, string) bool { return true }); !strings.HasPrefix(res, "OK:") || !strings.Contains(res, "no final newline") {
+		t.Fatal(res)
+	}
+	a.Text += "\n"
+	if res := w.execute(context.Background(), a, true, func(string, string, string) bool { return true }); !strings.Contains(res, "ends with newline") {
+		t.Fatal(res)
+	}
+	if res := w.execute(context.Background(), a, true, func(string, string, string) bool { return true }); !strings.Contains(res, "unchanged") || !strings.Contains(res, "ends with newline") {
 		t.Fatal(res)
 	}
 }
