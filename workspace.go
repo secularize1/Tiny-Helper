@@ -485,20 +485,6 @@ func applyEdits(source string, a ToolArgs) (string, error) {
 	}
 	return text, nil
 }
-func changePreview(old, new string) string {
-	oldLines, newLines := strings.Split(old, "\n"), strings.Split(new, "\n")
-	first := 0
-	for first < len(oldLines) && first < len(newLines) && oldLines[first] == newLines[first] {
-		first++
-	}
-	oldEnd, newEnd := len(oldLines), len(newLines)
-	for oldEnd > first && newEnd > first && oldLines[oldEnd-1] == newLines[newEnd-1] {
-		oldEnd--
-		newEnd--
-	}
-	// Display the actual changed range, including edits in the middle of a file.
-	return fmt.Sprintf("Changed from line %d\nBefore (%d lines):\n%s\nAfter (%d lines):\n%s", first+1, oldEnd-first, capText(strings.Join(oldLines[first:oldEnd], "\n"), 6000), newEnd-first, capText(strings.Join(newLines[first:newEnd], "\n"), 6000))
-}
 func atomicWrite(path, content string, mode fs.FileMode) error {
 	if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
 		return e
@@ -649,7 +635,7 @@ func (w *Workspace) execute(ctx context.Context, a ToolArgs, allowEdits bool, ap
 	return w.executeWithProgress(ctx, a, allowEdits, approve, nil)
 }
 
-func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEdits bool, approve Approve, progress func(string)) string {
+func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEdits bool, approve Approve, progress func(string), onChange ...func(string, FileChange, string)) string {
 	if ctx.Err() != nil {
 		return "ERROR: cancelled"
 	}
@@ -713,8 +699,12 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 		if len(newText) > 2<<20 {
 			return "ERROR: output file too large"
 		}
-		detail := changePreview(old, newText)
-		if !allowEdits && !approve(a.Op, a.Path, detail) {
+		change, detail := describeChange(old, newText, !existed)
+		heading := "@@ 预计改动：变更范围较大，未计算精确增删 @@\n"
+		if change.Exact {
+			heading = fmt.Sprintf("@@ 预计新增 %d 行 / 删除 %d 行 @@\n", change.Added, change.Removed)
+		}
+		if !allowEdits && !approve(a.Op, a.Path, heading+detail) {
 			return "DENIED: edit not approved"
 		}
 		// Re-resolve after approval to avoid editing a changed/outside path.
@@ -734,6 +724,13 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			return "ERROR: file changed while awaiting approval"
 		}
 		e = atomicWrite(path, newText, mode)
+		if e == nil && len(onChange) > 0 && onChange[0] != nil {
+			rel, err := filepath.Rel(w.root, path)
+			if err != nil {
+				rel = a.Path
+			}
+			onChange[0](filepath.ToSlash(rel), change, detail)
+		}
 		out = fmt.Sprintf("OK: %s updated (%d bytes).", a.Path, len(newText))
 	}
 	if e != nil {
