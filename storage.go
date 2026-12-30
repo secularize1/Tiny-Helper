@@ -285,6 +285,41 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		a.loadChatLocked(req.ID)
 		a.saveResponse(w)
 	})
+	mux.HandleFunc("/api/chat/rename", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		title := strings.Join(strings.Fields(req.Title), " ")
+		if title == "" || len([]rune(title)) > 80 {
+			writeJSON(w, 400, map[string]string{"error": "对话名称需为 1–80 个字符"})
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.busy {
+			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
+			return
+		}
+		chat := a.chatLocked(req.ID)
+		if chat == nil {
+			writeJSON(w, 404, map[string]string{"error": "对话不存在"})
+			return
+		}
+		if chat.Title != title {
+			old := chat.Title
+			chat.Title = title
+			if err := a.saveLocked(); err != nil {
+				chat.Title = old
+				writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
+				return
+			}
+		}
+		writeJSON(w, 200, a.publicLocked())
+	})
 	mux.HandleFunc("/api/chat/delete", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID string `json:"id"`
