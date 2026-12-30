@@ -19,11 +19,43 @@ import (
 func launchUI(url, dir string, smoke bool) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// The single-file app must not pick up an unrelated WebView2Loader DLL
+	// from PATH, the download folder or the current working directory.
+	// Restrict process-wide implicit DLL lookup to the trusted system folder;
+	// WebView2's installed runtime is opened by the SDK using its own path.
+	kernel := windows.NewLazySystemDLL("kernel32.dll")
+	const loadLibrarySearchSystem32 = 0x00000800
+	setDirs := kernel.NewProc("SetDefaultDllDirectories")
+	if err := setDirs.Find(); err != nil {
+		return fmt.Errorf("configure standalone DLL lookup: %w", err)
+	}
+	if ok, _, err := setDirs.Call(loadLibrarySearchSystem32); ok == 0 {
+		return fmt.Errorf("configure standalone DLL lookup: %w", err)
+	}
+	diskLoader := func() string {
+		name, _ := windows.UTF16PtrFromString("WebView2Loader.dll")
+		h, _, _ := kernel.NewProc("GetModuleHandleW").Call(uintptr(unsafe.Pointer(name)))
+		if h == 0 {
+			return ""
+		}
+		var path [32768]uint16
+		n, _, _ := kernel.NewProc("GetModuleFileNameW").Call(h, uintptr(unsafe.Pointer(&path[0])), uintptr(len(path)))
+		if n == 0 || n >= uintptr(len(path)) {
+			return "(disk module path unavailable)"
+		}
+		return windows.UTF16ToString(path[:n])
+	}
 	if installed, err := webviewloader.GetInstalledVersion(); err != nil || installed == "" {
 		if smoke {
 			return fmt.Errorf("WebView2 runtime discovery failed: version=%q error=%v", installed, err)
 		}
 		return errors.New("未发现 Microsoft WebView2 Runtime。请安装官方 Evergreen Runtime 后重新打开 Tiny Helper；不会启动 Edge 浏览器。")
+	}
+	if smoke {
+		if path := diskLoader(); path != "" {
+			return fmt.Errorf("runtime discovery used disk-loaded SDK DLL: %s", path)
+		}
+		fmt.Println("WebView2 discovery used the embedded SDK loader")
 	}
 	// The executable manifest requests PerMonitorV2 DPI awareness before
 	// any HWND exists. Also set an explicit per-monitor awareness context on
@@ -53,17 +85,10 @@ func launchUI(url, dir string, smoke bool) error {
 	defer dialogOwner.Store(0)
 	installDPIResize(uintptr(w.Window()))
 	// CI starts the actual GUI executable in an otherwise empty directory.
-	// Verify that the SDK loader was mapped from the embedded bytes rather
-	// than a DLL from an unrelated installation.
-	embedded := func() bool {
-		name, _ := windows.UTF16PtrFromString("WebView2Loader.dll")
-		h, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(uintptr(unsafe.Pointer(name)))
-		return h == 0
-	}
 	passed := false
 	if smoke {
-		if !embedded() {
-			return errors.New("standalone check found a disk-loaded WebView2Loader.dll")
+		if path := diskLoader(); path != "" {
+			return fmt.Errorf("window initialization used disk-loaded SDK DLL: %s", path)
 		}
 		// Only the explicit self-test mode exposes this harmless completion
 		// callback. The normal app never injects this binding.
@@ -90,8 +115,13 @@ func launchUI(url, dir string, smoke bool) error {
 	}
 	w.Navigate(url)
 	w.Run()
-	if smoke && (!passed || !embedded()) {
+	if smoke && !passed {
 		return errors.New("standalone desktop did not render the expected app and embedded notices")
+	}
+	if smoke {
+		if path := diskLoader(); path != "" {
+			return fmt.Errorf("standalone page loaded an external SDK DLL: %s", path)
+		}
 	}
 	if smoke {
 		fmt.Println("Standalone WebView2 window and license bundle verified")
