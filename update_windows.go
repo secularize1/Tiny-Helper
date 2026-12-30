@@ -42,6 +42,16 @@ $logPath=[IO.Path]::Combine($plan.DataDir,'update.log')
 function Log([string]$message) {
   try { [IO.File]::WriteAllText($logPath,$message) } catch {}
 }
+# Use framework APIs instead of module auto-loading. Windows PowerShell
+# can inherit a PowerShell 7 module path without Get-FileHash.
+function HashFile([string]$path) {
+  $stream=[IO.File]::OpenRead($path)
+  try {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+  } finally { $stream.Dispose() }
+}
 function StartApp([string]$commandLine) {
   $psi=[Diagnostics.ProcessStartInfo]::new()
   $psi.FileName=$plan.Target
@@ -54,17 +64,18 @@ function RemoveOwned([string]$path) {
   if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
 }
 try {
-  $parent=Get-Process -Id $plan.ParentPID -ErrorAction SilentlyContinue
+  $parent=$null
+  try { $parent=[Diagnostics.Process]::GetProcessById([int]$plan.ParentPID) } catch { if ($_.Exception -isnot [ArgumentException] -and $_.Exception.InnerException -isnot [ArgumentException]) { throw } }
   if ($null -ne $parent -and -not $parent.WaitForExit(90000)) { throw 'The old app did not close in time.' }
   $parentExited=$true
   if ([IO.File]::Exists($plan.Backup) -or [IO.File]::Exists($failedBackup) -or [IO.File]::Exists($plan.Receipt)) { throw 'Update temporary path already exists.' }
-  if ((Get-FileHash -LiteralPath $plan.Target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $plan.Original) { throw 'Current EXE changed; refusing replacement.' }
-  if ((Get-FileHash -LiteralPath $plan.Stage -Algorithm SHA256).Hash.ToLowerInvariant() -ne $plan.Expected) { throw 'Staged EXE failed SHA256 recheck.' }
+  if ((HashFile $plan.Target) -ne $plan.Original) { throw 'Current EXE changed; refusing replacement.' }
+  if ((HashFile $plan.Stage) -ne $plan.Expected) { throw 'Staged EXE failed SHA256 recheck.' }
   # Atomic replacement on supported Windows filesystems; keep the previous
   # exact binary until the new application confirms its native UI is ready.
   [IO.File]::Replace($plan.Stage,$plan.Target,$plan.Backup,$true)
   $swapped=$true
-  if ((Get-FileHash -LiteralPath $plan.Target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $plan.Expected) { throw 'Installed EXE failed SHA256 recheck.' }
+  if ((HashFile $plan.Target) -ne $plan.Expected) { throw 'Installed EXE failed SHA256 recheck.' }
   $newProcess=StartApp $plan.RestartArgs
   if ($null -eq $newProcess) { throw 'New EXE failed to start.' }
   $ready=$false
@@ -74,7 +85,7 @@ try {
       break
     }
     if ($newProcess.HasExited) { break }
-    Start-Sleep -Milliseconds 250
+    [Threading.Thread]::Sleep(250)
   }
   if (-not $ready) { throw 'New app did not report ready.' }
   # New application opened. Cleanup failures must not roll back a live app.
@@ -89,8 +100,8 @@ try {
   # if it contains the exact old bytes and the destination is ours or missing.
   if (-not $swapped -and [IO.File]::Exists($plan.Backup)) {
     try {
-      if ((Get-FileHash -LiteralPath $plan.Backup -Algorithm SHA256).Hash.ToLowerInvariant() -eq $plan.Original -and
-          (-not [IO.File]::Exists($plan.Target) -or (Get-FileHash -LiteralPath $plan.Target -Algorithm SHA256).Hash.ToLowerInvariant() -eq $plan.Expected)) {
+      if ((HashFile $plan.Backup) -eq $plan.Original -and
+          (-not [IO.File]::Exists($plan.Target) -or (HashFile $plan.Target) -eq $plan.Expected)) {
         $swapped=$true
       }
     } catch {}
@@ -98,10 +109,10 @@ try {
   if ($swapped) {
     try {
       if ($null -ne $newProcess -and -not $newProcess.HasExited) { $newProcess.Kill(); $newProcess.WaitForExit() }
-      if ((Get-FileHash -LiteralPath $plan.Backup -Algorithm SHA256).Hash.ToLowerInvariant() -ne $plan.Original) { throw 'Backup checksum mismatch; retained for recovery.' }
+      if ((HashFile $plan.Backup) -ne $plan.Original) { throw 'Backup checksum mismatch; retained for recovery.' }
       if ([IO.File]::Exists($plan.Target)) { [IO.File]::Replace($plan.Backup,$plan.Target,$failedBackup,$true) }
       else { [IO.File]::Move($plan.Backup,$plan.Target) }
-      if ((Get-FileHash -LiteralPath $plan.Target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $plan.Original) { throw 'Rollback checksum mismatch.' }
+      if ((HashFile $plan.Target) -ne $plan.Original) { throw 'Rollback checksum mismatch.' }
       $restored=$true
       try { RemoveOwned $failedBackup } catch {}
       StartApp $plan.RollbackArgs | Out-Null
@@ -109,7 +120,7 @@ try {
   } elseif ($parentExited) {
     # An aborted update before replacement can restart the unchanged old app.
     try {
-      if ((Get-FileHash -LiteralPath $plan.Target -Algorithm SHA256).Hash.ToLowerInvariant() -eq $plan.Original) {
+      if ((HashFile $plan.Target) -eq $plan.Original) {
         StartApp $plan.RollbackArgs | Out-Null
       }
     } catch {}
