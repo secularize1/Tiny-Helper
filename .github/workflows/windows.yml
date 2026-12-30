@@ -19,9 +19,68 @@ jobs:
           cache: true
       - name: Test and build
         shell: pwsh
-        run: .\build.ps1
+        run: .\build.ps1 -SmokeTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Tiny-Helper-Windows-x64
           path: dist/Tiny-Helper-Windows-x64.zip
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Tiny-Helper-Release
+          path: dist/release/
+          if-no-files-found: error
+  publish:
+    name: Publish development download
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: tiny-helper-latest-release
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify and publish tested EXE
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit exists; not changing latest release."
+            exit 0
+          fi
+          mkdir release
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Tiny-Helper-Release --dir release
+          cd release
+          version=$(tr -d '\r\n' < version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          tr -d '\r' < SHA256SUMS.txt > checksum.txt
+          [[ "$(wc -l < checksum.txt)" == 1 ]]
+          grep -Ex '[0-9a-f]{64}  TinyHelper.exe' checksum.txt
+          sha256sum --check checksum.txt
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets > existing.json 2>/dev/null; then
+            jq -e '.isDraft == false and .isPrerelease == false and any(.assets[]; .name == "TinyHelper.exe" and .size > 0) and any(.assets[]; .name == "SHA256SUMS.txt" and .size > 0)' existing.json
+            echo "$tag already published; immutable version download retained."
+            exit 0
+          fi
+          if tagref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.type + ":" + .object.sha' 2>/dev/null); then
+            [[ "$tagref" == "commit:$GITHUB_SHA" ]] || { echo "Existing tag does not identify this build."; exit 1; }
+          fi
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit exists; not changing latest release."
+            exit 0
+          fi
+          # Version tag points at the exact tested commit. gh uploads the assets
+          # before publishing. No source tree checkout or execution in this job.
+          gh release create "$tag" TinyHelper.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Tiny Helper $version · Development build" \
+            --notes "Windows 10/11 x64 单文件开发版（未正式签名）。下载 TinyHelper.exe 后直接运行，需要系统安装 Microsoft WebView2 Evergreen Runtime。SHA256SUMS.txt 可用于文件完整性验证。"

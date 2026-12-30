@@ -1,21 +1,20 @@
 # Tiny Helper
 
-**一个轻量的 Windows 本地 Agent。** 将兼容 OpenAI Chat Completions 的模型接入自己的电脑，让它查找、读取、编辑文件，执行程序和终端命令，查看实际运行结果。便携压缩包约 4 MB（不含模型与 WebView2）；无需安装插件、Python 或 Node.js 来启动应用。
+**一个轻量的 Windows 本地 Agent。** 将兼容 OpenAI Chat Completions 的模型接入自己的电脑，让它查找、读取、编辑文件，执行程序和终端命令，查看实际运行结果。单文件 EXE 约 9 MB（不含模型与系统 WebView2 Runtime）；无需安装插件、Python 或 Node.js 来启动应用。
 
 [![Windows build](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml/badge.svg)](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
 
 ## 下载与启动
 
-适用 Windows 10/11 x64。当前是便携开发版本，不需要传统安装程序，未进行正式代码签名。
+**[⬇ 下载最新 Windows x64 版 · TinyHelper.exe](https://github.com/secularize1/Tiny-Helper/releases/latest/download/TinyHelper.exe)**
 
-1. **[打开 Windows 自动构建页面](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)**，登录 GitHub。
-2. 进入最近一次绿色成功的构建，在页面底部 **Artifacts** 下载 `Tiny-Helper-Windows-x64`。构建产物会过期，以最新成功构建为准。
-3. 解压 ZIP 到普通文件夹，确保 `TinyHelper.exe` 和随包提供的 `WebView2Loader.dll` 保留在同一目录。
-4. 双击 `TinyHelper.exe` 启动。不要直接在压缩包内运行。如果电脑缺少 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
+[查看各版本 Releases](https://github.com/secularize1/Tiny-Helper/releases) ｜ [开发构建 ZIP（Actions）](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
 
-开发包可能被 Windows 提示为未知发布者。请确认下载来源，不要关闭系统安全保护。应用不要求用户预先安装 Go、Node.js、Python；但如果要让 Agent 调用 Python、Blender、Git、FFmpeg 等外部程序，需要在电脑上安装相应程序。
+适用 Windows 10/11 x64。下载 EXE 后双击运行，不需要解压、额外的 DLL 或传统安装程序。WebView2Loader 和第三方许可证均已嵌入 EXE（许可证可在应用设置中查看）。如果电脑缺少系统 WebView2 Runtime，请从 [Microsoft 官方页面](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) 安装 Evergreen Runtime。
 
-> 如果找不到下载入口，参见 [GitHub 构建产物下载说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。
+当前为便携开发版本，未进行正式代码签名；Windows 可能提示未知发布者。请确认下载来自本仓库，不要关闭系统安全保护。应用不要求预先安装 Go、Node.js、Python；如需 Agent 调用 Python、Blender、Git、FFmpeg 等外部程序，仍需安装相应程序。
+
+每个新版本在 Windows 自动测试及独立 EXE 启动验证通过后发布到 Releases。可选择下载 `SHA256SUMS.txt` 核验完整性。升级时先退出旧版，再运行新版，历史与配置留在本机数据目录。
 
 ## 第一次使用
 
@@ -50,8 +49,8 @@
 
 | 问题 | 处理方式 |
 | --- | --- |
-| 看不到可执行文件 | 从上方 Actions 构建产物下载 ZIP，而不是仓库源码 ZIP。 |
-| 应用无法启动或界面空白 | 确认 Windows x64、WebView2 Evergreen Runtime、DLL 与 EXE 同目录。 |
+| 看不到可执行文件 | 从上方最新版本链接下载 TinyHelper.exe，而不是仓库源码 ZIP。 |
+| 应用无法启动或界面空白 | 确认 Windows x64 及 WebView2 Evergreen Runtime。 |
 | 无法连接模型或读取列表 | 核对 Base URL、API Key、服务是否在线及模型 ID；远程连接使用 HTTPS。 |
 | 任务无法操作文件 | 检查是否处于 Agent 或兼容工具模式、是否选择正确的工作区、模型是否支持工具调用。 |
 | 无法调用外部程序 | 确认已安装且程序在 PATH 中，或使用明确的可执行文件路径；Windows 批处理脚本请使用 Shell 模式。 |
@@ -66,7 +65,7 @@ cd Tiny-Helper
 .\build.ps1
 ```
 
-构建脚本会先运行 Go 测试，再生成 `dist/Tiny-Helper-Windows-x64.zip`。源码中的 `index.html` 与 Markdown 渲染器嵌入可执行文件，不需要另行启动网页服务。
+构建脚本先运行 Go 测试，再生成 `dist/release/TinyHelper.exe` 和可选的 `dist/Tiny-Helper-Windows-x64.zip`。CI 使用 `.\build.ps1 -SmokeTest` 在仅含 EXE 的临时文件夹中打开真实 WebView2 窗口，并验证内置资源。源码中的 `index.html` 与 Markdown 渲染器嵌入可执行文件，不需要另行启动网页服务。
 
 ### 仓库结构
 

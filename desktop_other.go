@@ -8,7 +8,7 @@ import (
 	"runtime"
 )
 
-func launchUI(url, dir string) error {
+func launchUI(url, dir string, smoke bool) error {
 	fmt.Println(url)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {
