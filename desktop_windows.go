@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-func launchUI(url, dir string, smoke bool) error {
+func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// The single-file app must not pick up an unrelated WebView2Loader DLL
@@ -113,6 +113,36 @@ func launchUI(url, dir string, smoke bool) error {
 		  window.tinyPackageReady(false);
 		});`)
 	}
+	if receipt != "" {
+		// Native WebView creation returned successfully; now wait for the
+		// local frontend to hydrate before releasing the previous executable.
+		if err := w.Bind("tinyUpdateReady", func() {
+			if err := writeUpdateReceipt(receipt); err != nil {
+				fmt.Println(err)
+			}
+		}); err != nil {
+			return err
+		}
+		w.Init(`window.addEventListener('DOMContentLoaded', async () => {
+		  for (let i=0;i<180;i++) {
+		    if (document.querySelector('#provider option') && document.querySelector('#version')?.textContent === ` + strconv.Quote(version) + `) {
+		      window.tinyUpdateReady(); return;
+		    }
+		    await new Promise(resolve=>setTimeout(resolve,100));
+		  }
+		});`)
+	}
+	done := make(chan struct{})
+	workerDone := make(chan struct{})
+	defer func() { close(done); <-workerDone }()
+	go func() {
+		defer close(workerDone)
+		select {
+		case <-updateExit:
+			w.Dispatch(w.Terminate)
+		case <-done:
+		}
+	}()
 	w.Navigate(url)
 	w.Run()
 	if smoke && !passed {

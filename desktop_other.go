@@ -8,7 +8,7 @@ import (
 	"runtime"
 )
 
-func launchUI(url, dir string, smoke bool) error {
+func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt string) error {
 	fmt.Println(url)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {

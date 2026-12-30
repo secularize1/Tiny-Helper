@@ -33,6 +33,28 @@ if ($SmokeTest) {
         Get-Content $stdout,$stderr
         if ($p.ExitCode -ne 0) { throw "Standalone GUI failed: exit $($p.ExitCode)" }
         Write-Host 'Standalone EXE GUI smoke test passed with no sidecar DLL.'
+        # Test the actual desktop's update readiness receipt with a second
+        # fresh local data folder; this is the handshake that permits removal
+        # of the previous executable after an in-place update.
+        $updateData = Join-Path $temp 'update-data'
+        New-Item -ItemType Directory -Path $updateData | Out-Null
+        $receipt = Join-Path $updateData ('.tinyhelper-ready-' + [guid]::NewGuid().ToString('N') + '0011223344556677')
+        $restartArgs = '--data-dir "' + $updateData + '" --update-receipt "' + $receipt + '"'
+        $p = Start-Process -FilePath $isolatedExe -ArgumentList $restartArgs -WorkingDirectory $isolated -PassThru
+        $ready = $false
+        for ($i=0; $i -lt 240; $i++) {
+            if ((Test-Path -LiteralPath $receipt) -and (Get-Content -Raw $receipt) -match '^[0-9]+\.[0-9]+\.[0-9]+$') {
+                $ready = $true
+                break
+            }
+            if ($p.HasExited) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $ready) { throw 'Updated desktop readiness receipt not produced' }
+        $p.Refresh()
+        if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(30000)) { throw 'Updated desktop did not close normally' }
+        Write-Host 'Actual updated EXE confirmed local UI ready and closed normally.'
+
     } finally {
         if ($null -ne $p -and -not $p.HasExited) {
             & taskkill.exe /PID $p.Id /T /F | Out-Null
