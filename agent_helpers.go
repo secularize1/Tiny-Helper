@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -77,15 +76,8 @@ func parseTextTool(text string) (ToolArgs, bool, error) {
 		return ToolArgs{}, false, nil
 	}
 	raw := strings.TrimSpace(s[4:])
-	var a ToolArgs
-	if e := json.Unmarshal([]byte(raw), &a); e != nil {
-		return a, true, errors.New("use TOOL followed by a single valid JSON object")
-	}
-	switch a.Op {
-	case "list", "glob", "read", "search", "write", "edit", "run":
-		return a, true, nil
-	}
-	return a, true, errors.New("unknown workspace operation")
+	a, e := decodeWorkspaceArgs([]byte(raw))
+	return a, true, e
 }
 
 // Remember concise actual outcomes when older tool result pairs are removed.
@@ -96,8 +88,8 @@ func toolLedger(messages []Message) []string {
 	for _, m := range messages {
 		if m.Role == "assistant" {
 			for _, c := range m.ToolCalls {
-				var a ToolArgs
-				if json.Unmarshal([]byte(c.Function.Arguments), &a) == nil {
+				a, _ := decodeNativeCall(c)
+				if a.Op != "" {
 					calls[c.ID] = a
 				}
 			}

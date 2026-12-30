@@ -1,0 +1,154 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+)
+
+// Only explicit, well-typed edits can reach the filesystem. In particular a
+// missing new/text is not an accidental deletion/empty overwrite.
+func decodeWorkspaceArgs(raw []byte) (ToolArgs, error) { return decodeToolArgs(raw, "") }
+func decodeNativeCall(call Call) (ToolArgs, error) {
+	switch call.Function.Name {
+	case "workspace":
+		return decodeWorkspaceArgs([]byte(call.Function.Arguments))
+	case "edit_file":
+		return decodeToolArgs([]byte(call.Function.Arguments), "edit")
+	default:
+		return ToolArgs{}, errors.New("unknown workspace function")
+	}
+}
+func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
+	var a ToolArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return a, errors.New("invalid workspace JSON object")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return a, errors.New("invalid workspace JSON object")
+	}
+	if forced != "" {
+		if a.Op != "" && a.Op != forced {
+			return a, errors.New("edit_file only supports edit operation")
+		}
+		a.Op = forced
+	}
+	hasString := func(m map[string]json.RawMessage, k string) bool {
+		v := m[k]
+		return len(v) > 0 && v[0] == '"'
+	}
+	pairOK := func(m map[string]json.RawMessage, old string) bool {
+		return hasString(m, "old") && old != "" && hasString(m, "new")
+	}
+	switch a.Op {
+	case "list", "glob", "read", "search", "run":
+		return a, nil
+	case "write":
+		if strings.TrimSpace(a.Path) == "" || !hasString(fields, "text") {
+			return a, errors.New("write requires path and explicit text (full raw file content); no changes written")
+		}
+	case "edit":
+		invalid := errors.New(`edit requires path, nonempty old and explicit new (or edits:[{"old":"...","new":"..."}]); text is WRITE only. Use exact raw text without read line numbers. No changes written.`)
+		if strings.TrimSpace(a.Path) == "" || a.Text != "" {
+			return a, invalid
+		}
+		if arr, ok := fields["edits"]; ok && string(arr) != "null" {
+			var pairs []map[string]json.RawMessage
+			if err := json.Unmarshal(arr, &pairs); err != nil || len(pairs) == 0 || len(pairs) > 20 || len(pairs) != len(a.Edits) || a.Old != "" || a.New != "" {
+				return a, invalid
+			}
+			for i, p := range pairs {
+				if !pairOK(p, a.Edits[i].Old) {
+					return a, invalid
+				}
+			}
+		} else if !pairOK(fields, a.Old) {
+			return a, invalid
+		}
+	default:
+		return a, errors.New("unknown workspace operation")
+	}
+	return a, nil
+}
+
+type fileIssue struct {
+	path               string
+	repairable, denied bool
+	invalidAttempts    int
+}
+type mutationEvidence struct{ issues map[string]fileIssue }
+
+func mutationKey(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	k := filepath.ToSlash(filepath.Clean(path))
+	if runtime.GOOS == "windows" {
+		k = strings.ToLower(k)
+	}
+	return k
+}
+func (m *mutationEvidence) record(a ToolArgs, result string, invalid bool) {
+	if a.Op != "edit" && a.Op != "write" {
+		return
+	}
+	if m.issues == nil {
+		m.issues = map[string]fileIssue{}
+	}
+	key := mutationKey(a.Path)
+	if strings.HasPrefix(result, "OK:") {
+		delete(m.issues, key)
+		return
+	}
+	prior := m.issues[key]
+	denied := prior.denied || strings.HasPrefix(result, "DENIED:")
+	path := a.Path
+	if key == "" {
+		path = "未指定文件"
+	}
+	attempts := prior.invalidAttempts
+	if invalid {
+		attempts++
+	} else {
+		attempts = 0
+	}
+	m.issues[key] = fileIssue{path: path, repairable: invalid && key != "" && !denied, denied: denied, invalidAttempts: attempts}
+}
+func (m *mutationEvidence) pending() bool { return len(m.issues) > 0 }
+func (m *mutationEvidence) repeatedInvalid() bool {
+	for _, issue := range m.issues {
+		if issue.invalidAttempts >= 3 {
+			return true
+		}
+	}
+	return false
+}
+func (m *mutationEvidence) canRepair() bool {
+	repair := false
+	for _, issue := range m.issues {
+		if issue.denied {
+			return false
+		}
+		repair = repair || issue.repairable
+	}
+	return repair
+}
+func (m *mutationEvidence) summary() string {
+	paths := make([]string, 0, len(m.issues))
+	for _, issue := range m.issues {
+		paths = append(paths, capText(issue.path, 80))
+	}
+	sort.Strings(paths)
+	if len(paths) > 5 {
+		paths = append(paths[:5], "…")
+	}
+	return "文件操作尚未成功：" + strings.Join(paths, "、") + "。请以工具结果和磁盘变更为准。"
+}
+
+const repairInstruction = " A file tool rejected malformed arguments. Use edit_file(path,old,new) or edits pairs for exact replacement; text is only for workspace write. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."
+
+const repairTextInstruction = " A file tool rejected malformed arguments. Send TOOL with op edit, path, old and new (or edits pairs); text is only for write. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."

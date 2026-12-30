@@ -231,15 +231,24 @@ func (w *Workspace) read(path string, args ToolArgs) (string, error) {
 	if end > len(lines) {
 		end = len(lines)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Lines %d–%d of %d\n", start, end, len(lines))
-	for i := start; i <= end; i++ {
-		fmt.Fprintf(&b, "%d | %s\n", i, capText(lines[i-1], 1200))
-		if b.Len() > w.maxChars*3 {
-			break
+	// Return exact raw text for a full read. Synthetic line labels are easy
+	// for small models to copy back into edits, corrupting the old-text match.
+	// Ranged reads keep only an explicit metadata header and raw slice.
+	if start == 1 && end == len(lines) {
+		if text == "" {
+			return "(empty file: 0 bytes)", nil
 		}
+		// A literal error-like prefix in a file is data, not a tool failure.
+		if strings.HasPrefix(text, "ERROR:") || strings.HasPrefix(text, "DENIED:") || strings.HasPrefix(text, "OK:") {
+			return "Raw file text (header not part of file):\n" + text, nil
+		}
+		return text, nil
 	}
-	return b.String(), nil
+	raw := strings.Join(lines[start-1:end], "\n")
+	if end < len(lines) {
+		raw += "\n"
+	}
+	return fmt.Sprintf("Raw lines %d–%d of %d (this header is not file text):\n", start, end, len(lines)) + raw, nil
 }
 
 // ** matches zero or more directory segments. Patterns without a slash

@@ -89,11 +89,11 @@ func groupEnd(messages []Message, start int) int {
 // Keep the exact current user request and the newest complete tool group.
 // Trim older results selectively before touching the newest result. Every
 // retained call keeps its own result and verbatim function arguments.
-func compact(history, current []Message, c Config, target int) ([]Message, int, error) {
+func compact(history, current []Message, c Config, target int, hint ...string) ([]Message, int, error) {
 	if len(current) == 0 {
 		return nil, 0, errors.New("没有当前任务")
 	}
-	base := Message{Role: "system", Content: promptFor(c)}
+	base := Message{Role: "system", Content: promptFor(c) + strings.Join(hint, "")}
 	cur := append([]Message(nil), current...)
 	hc, cc := make([]int, len(history)), make([]int, len(cur))
 	total := estimateOverhead(c.Mode) + messageEstimate(base)
