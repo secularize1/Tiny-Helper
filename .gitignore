@@ -1,0 +1,10 @@
+dist/
+*.exe
+*.dll
+*.zip
+state.json
+.env
+.env.*
+*.key
+*.pem
+node_modules/

@@ -1,0 +1,704 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	slashpath "path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+type Workspace struct {
+	root     string
+	maxChars int
+	timeout  time.Duration
+}
+type EditChange struct {
+	Old string `json:"old"`
+	New string `json:"new"`
+}
+type ToolArgs struct {
+	Depth   int          `json:"depth"`
+	Filter  string       `json:"filter"`
+	Regex   bool         `json:"regex"`
+	Edits   []EditChange `json:"edits"`
+	Op      string       `json:"op"`
+	Path    string       `json:"path"`
+	Start   int          `json:"start"`
+	End     int          `json:"end"`
+	Query   string       `json:"query"`
+	Text    string       `json:"text"`
+	Old     string       `json:"old"`
+	New     string       `json:"new"`
+	Command string       `json:"command"`
+}
+type Approve func(string, string, string) bool
+
+func newWorkspace(raw string, limit, seconds int) (*Workspace, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, errors.New("请先设置本地工作目录")
+	}
+	abs, e := filepath.Abs(raw)
+	if e != nil {
+		return nil, e
+	}
+	abs, e = filepath.EvalSymlinks(abs)
+	if e != nil {
+		return nil, fmt.Errorf("无法打开工作目录: %w", e)
+	}
+	info, e := os.Stat(abs)
+	if e != nil || !info.IsDir() {
+		return nil, errors.New("工作目录不存在或不是目录")
+	}
+	return &Workspace{abs, limit, time.Duration(seconds) * time.Second}, nil
+}
+func secretName(n string) bool {
+	n = strings.ToLower(n)
+	return n == ".git" || n == ".ssh" || n == ".aws" || n == ".gnupg" || n == ".azure" || n == ".netrc" || n == ".npmrc" || n == ".pypirc" || n == ".env" || strings.HasPrefix(n, ".env.") || strings.HasSuffix(n, ".key") || strings.HasSuffix(n, ".pem") || n == "credentials" || n == "credentials.json" || n == "secrets.json" || n == "id_rsa" || n == "id_ed25519" || n == "tunnel.token"
+}
+func skipDir(n string) bool {
+	return secretName(n) || n == "node_modules" || n == ".venv" || n == "__pycache__" || n == ".next" || n == "vendor"
+}
+func within(root, path string) bool {
+	rel, e := filepath.Rel(root, path)
+	return e == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
+}
+func safeParts(rel string) bool {
+	for _, p := range strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if p == ".." || secretName(p) || strings.Contains(p, ":") {
+			return false
+		}
+	}
+	return true
+}
+func (w *Workspace) resolve(raw string, create bool) (string, error) {
+	if raw == "" {
+		raw = "."
+	}
+	if filepath.IsAbs(raw) || filepath.VolumeName(raw) != "" || strings.ContainsRune(raw, 0) || !safeParts(raw) {
+		return "", errors.New("路径必须位于工作目录内，敏感文件不可直接读取")
+	}
+	path := filepath.Join(w.root, filepath.Clean(raw))
+	if !within(w.root, path) {
+		return "", errors.New("路径超出工作目录")
+	}
+	// Resolve each existing ancestor: refuse symlinks escaping the workspace.
+	existing := path
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) || !create {
+			return "", err
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return "", err
+		}
+		existing = parent
+	}
+	real, e := filepath.EvalSymlinks(existing)
+	if e != nil {
+		return "", e
+	}
+	if !within(w.root, real) {
+		return "", errors.New("符号链接超出工作目录")
+	}
+	rel, e := filepath.Rel(w.root, real)
+	if e != nil || !safeParts(rel) {
+		return "", errors.New("敏感目标不可直接读取")
+	}
+	suffix, _ := filepath.Rel(existing, path)
+	real = filepath.Join(real, suffix)
+	if !within(w.root, real) {
+		return "", errors.New("路径超出工作目录")
+	}
+	return real, nil
+}
+func readText(path string, max int64) (string, error) {
+	info, e := os.Stat(path)
+	if e != nil {
+		return "", e
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("只支持普通文件")
+	}
+	if info.Size() > max {
+		return "", fmt.Errorf("文件超过 %d 字节，请使用更小的文件或经过批准的 shell 命令", max)
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return "", e
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, max+1))
+	if e != nil {
+		return "", e
+	}
+	if int64(len(b)) > max {
+		return "", errors.New("文件过大")
+	}
+	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+		return "", errors.New("仅支持 UTF-8 文本文件")
+	}
+	return string(b), nil
+}
+func (w *Workspace) list(ctx context.Context, path string, maxDepth int) (string, error) {
+	if maxDepth < 1 {
+		maxDepth = 2
+	}
+	if maxDepth > 8 {
+		maxDepth = 8
+	}
+	var b strings.Builder
+	visited := 0
+	e := filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e != nil {
+			return nil
+		}
+		if p == path {
+			return nil
+		}
+		if secretName(d.Name()) || d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, _ := filepath.Rel(path, p)
+		depth := strings.Count(rel, string(os.PathSeparator))
+		if d.IsDir() && skipDir(d.Name()) {
+			return filepath.SkipDir
+		}
+		visited++
+		if visited > 400 || b.Len() > w.maxChars*3 {
+			return filepath.SkipAll
+		}
+		if d.IsDir() {
+			fmt.Fprintf(&b, "%s/\n", filepath.ToSlash(rel))
+			if depth >= maxDepth-1 {
+				return filepath.SkipDir
+			}
+		} else {
+			fmt.Fprintln(&b, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if e != nil {
+		return "", e
+	}
+	if b.Len() == 0 {
+		return "(empty)", nil
+	}
+	return b.String(), nil
+}
+func (w *Workspace) read(path string, args ToolArgs) (string, error) {
+	text, e := readText(path, 2<<20)
+	if e != nil {
+		return "", e
+	}
+	lines := strings.Split(text, "\n")
+	start, end := args.Start, args.End
+	if start < 1 {
+		start = 1
+	}
+	if end < start {
+		end = start + 99
+	}
+	if end > start+399 {
+		end = start + 399
+	}
+	if start > len(lines) {
+		return fmt.Sprintf("File has %d lines.", len(lines)), nil
+	}
+	if end > len(lines) {
+		end = len(lines)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Lines %d–%d of %d\n", start, end, len(lines))
+	for i := start; i <= end; i++ {
+		fmt.Fprintf(&b, "%d | %s\n", i, capText(lines[i-1], 1200))
+		if b.Len() > w.maxChars*3 {
+			break
+		}
+	}
+	return b.String(), nil
+}
+
+// ** matches zero or more directory segments. Patterns without a slash
+// match basenames at any depth. RE2 handles regex searches without backtracking.
+func globMatcher(pattern string) (func(string) bool, error) {
+	pattern = strings.TrimSpace(strings.ReplaceAll(pattern, "\\", "/"))
+	if pattern == "" {
+		return func(string) bool { return true }, nil
+	}
+	if len(pattern) > 256 || strings.HasPrefix(pattern, "/") || strings.Contains(pattern, ":") {
+		return nil, errors.New("invalid glob")
+	}
+	parts := strings.Split(pattern, "/")
+	for _, part := range parts {
+		if part == ".." || part == "" {
+			return nil, errors.New("invalid glob")
+		}
+		if part != "**" {
+			if _, e := slashpath.Match(part, ""); e != nil {
+				return nil, e
+			}
+		}
+	}
+	if len(parts) == 1 && parts[0] != "**" {
+		return func(rel string) bool { ok, _ := slashpath.Match(parts[0], slashpath.Base(rel)); return ok }, nil
+	}
+	return func(rel string) bool {
+		segments := strings.Split(rel, "/")
+		memo := map[[2]int]bool{}
+		seen := map[[2]int]bool{}
+		var match func(int, int) bool
+		match = func(i, j int) bool {
+			key := [2]int{i, j}
+			if seen[key] {
+				return memo[key]
+			}
+			seen[key] = true
+			ok := false
+			if i == len(parts) {
+				ok = j == len(segments)
+			} else if parts[i] == "**" {
+				ok = match(i+1, j) || (j < len(segments) && match(i, j+1))
+			} else if j < len(segments) {
+				m, _ := slashpath.Match(parts[i], segments[j])
+				ok = m && match(i+1, j+1)
+			}
+			memo[key] = ok
+			return ok
+		}
+		return match(0, 0)
+	}, nil
+}
+func (w *Workspace) glob(ctx context.Context, root, pattern string) (string, error) {
+	if strings.TrimSpace(pattern) == "" {
+		return "", errors.New("glob requires a pattern, e.g. **/*.py")
+	}
+	match, e := globMatcher(pattern)
+	if e != nil {
+		return "", e
+	}
+	var b strings.Builder
+	found, visited := 0, 0
+	limited := false
+	e = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e != nil {
+			return nil
+		}
+		if p != root && (secretName(d.Name()) || d.Type()&os.ModeSymlink != 0) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		visited++
+		if visited > 50000 || found >= 350 || b.Len() > w.maxChars*3 {
+			limited = true
+			return filepath.SkipAll
+		}
+		rel, _ := filepath.Rel(root, p)
+		if match(filepath.ToSlash(rel)) {
+			full, _ := filepath.Rel(w.root, p)
+			fmt.Fprintln(&b, filepath.ToSlash(full))
+			found++
+		}
+		return nil
+	})
+	if e != nil {
+		return "", e
+	}
+	suffix := ""
+	if limited {
+		suffix = " (limit reached; narrow pattern/path)"
+	}
+	return fmt.Sprintf("%d matched files%s\n%s", found, suffix, b.String()), nil
+}
+func (w *Workspace) search(ctx context.Context, root, query string) (string, error) {
+	return w.searchWith(ctx, root, ToolArgs{Query: query})
+}
+func (w *Workspace) searchWith(ctx context.Context, root string, a ToolArgs) (string, error) {
+	if strings.TrimSpace(a.Query) == "" || len(a.Query) > 512 {
+		return "", errors.New("search requires a short nonempty query")
+	}
+	filter, e := globMatcher(a.Filter)
+	if e != nil {
+		return "", e
+	}
+	test := func(text string) bool { return strings.Contains(text, a.Query) }
+	if a.Regex {
+		re, e := regexp.Compile(a.Query)
+		if e != nil {
+			return "", fmt.Errorf("invalid regex: %w", e)
+		}
+		test = re.MatchString
+	}
+	var b strings.Builder
+	files, matches, visited := 0, 0, 0
+	limited := false
+	walk := func(p string, d fs.DirEntry, e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e != nil {
+			return nil
+		}
+		if p != root && (secretName(d.Name()) || d.Type()&os.ModeSymlink != 0) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		visited++
+		if visited > 50000 || files >= 1200 || matches >= 100 || b.Len() > w.maxChars*3 {
+			limited = true
+			return filepath.SkipAll
+		}
+		rel, _ := filepath.Rel(root, p)
+		if rel == "." {
+			rel = filepath.Base(p)
+		}
+		if !filter(filepath.ToSlash(rel)) {
+			return nil
+		}
+		info, e := d.Info()
+		if e != nil || info.Size() > 512<<10 {
+			return nil
+		}
+		f, e := os.Open(p)
+		if e != nil {
+			return nil
+		}
+		defer f.Close()
+		files++
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 4096), 128<<10)
+		line := 0
+		for scanner.Scan() {
+			line++
+			v := scanner.Text()
+			if strings.IndexByte(v, 0) >= 0 || !utf8.ValidString(v) {
+				return nil
+			}
+			if test(v) {
+				full, _ := filepath.Rel(w.root, p)
+				fmt.Fprintf(&b, "%s:%d: %s\n", filepath.ToSlash(full), line, capText(v, 400))
+				matches++
+				if matches >= 100 || b.Len() > w.maxChars*3 {
+					limited = true
+					break
+				}
+			}
+		}
+		return nil
+	}
+	e = filepath.WalkDir(root, walk)
+	if e != nil {
+		return "", e
+	}
+	suffix := ""
+	if limited {
+		suffix = " (limit reached; narrow query/path or glob)"
+	}
+	return fmt.Sprintf("%d hits in %d scanned files%s\n%s", matches, files, suffix, b.String()), nil
+}
+
+// Match exactly once, considering overlapping occurrences. When a file is
+// consistently CRLF, accept LF snippets from models while preserving its style.
+func uniqueReplace(source, old, new string) (string, error) {
+	if old == "" {
+		return "", errors.New("empty old text")
+	}
+	normalized := strings.Count(source, "\n") > 0 && strings.Count(source, "\n") == strings.Count(source, "\r\n")
+	crlf := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n") }
+	i := strings.Index(source, old)
+	if i < 0 && normalized {
+		old = crlf(old)
+		i = strings.Index(source, old)
+	}
+	if i < 0 || strings.Contains(source[i+1:], old) {
+		return "", errors.New("old text must match exactly once; read narrower file region")
+	}
+	if normalized {
+		new = crlf(new)
+	}
+	return source[:i] + new + source[i+len(old):], nil
+}
+func applyEdits(source string, a ToolArgs) (string, error) {
+	edits := a.Edits
+	if len(edits) == 0 {
+		edits = []EditChange{{a.Old, a.New}}
+	}
+	if len(edits) > 20 {
+		return "", errors.New("at most 20 edits per operation")
+	}
+	text := source
+	for i, change := range edits {
+		next, e := uniqueReplace(text, change.Old, change.New)
+		if e != nil {
+			return "", fmt.Errorf("edit %d: %w; no changes written", i+1, e)
+		}
+		text = next
+		if len(text) > 2<<20 {
+			return "", errors.New("output file too large")
+		}
+	}
+	return text, nil
+}
+func changePreview(old, new string) string {
+	oldLines, newLines := strings.Split(old, "\n"), strings.Split(new, "\n")
+	first := 0
+	for first < len(oldLines) && first < len(newLines) && oldLines[first] == newLines[first] {
+		first++
+	}
+	oldEnd, newEnd := len(oldLines), len(newLines)
+	for oldEnd > first && newEnd > first && oldLines[oldEnd-1] == newLines[newEnd-1] {
+		oldEnd--
+		newEnd--
+	}
+	// Display the actual changed range, including edits in the middle of a file.
+	return fmt.Sprintf("Changed from line %d\nBefore (%d lines):\n%s\nAfter (%d lines):\n%s", first+1, oldEnd-first, capText(strings.Join(oldLines[first:oldEnd], "\n"), 6000), newEnd-first, capText(strings.Join(newLines[first:newEnd], "\n"), 6000))
+}
+func atomicWrite(path, content string, mode fs.FileMode) error {
+	if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(path), ".tiny-helper-")
+	if e != nil {
+		return e
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if e = f.Chmod(mode); e == nil {
+		_, e = f.WriteString(content)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	closeErr := f.Close()
+	if e == nil {
+		e = closeErr
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(name, path)
+}
+
+type limitedOutput struct {
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	limit, total int
+}
+
+func (l *limitedOutput) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total += len(p)
+	remaining := l.limit - l.buf.Len()
+	if remaining > len(p) {
+		remaining = len(p)
+	}
+	if remaining > 0 {
+		l.buf.Write(p[:remaining])
+	}
+	return len(p), nil
+}
+func (l *limitedOutput) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := strings.ToValidUTF8(l.buf.String(), "�")
+	if l.total > l.limit {
+		s += "\n[output truncated]"
+	}
+	return s
+}
+func minimalEnv() []string {
+	allow := map[string]bool{"PATH": true, "HOME": true, "USERPROFILE": true, "SYSTEMROOT": true, "WINDIR": true, "COMSPEC": true, "PATHEXT": true, "TEMP": true, "TMP": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "LOCALAPPDATA": true, "APPDATA": true, "PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMDATA": true, "SYSTEMDRIVE": true, "GOPATH": true, "GOROOT": true}
+	var out []string
+	for _, entry := range os.Environ() {
+		k, _, _ := strings.Cut(entry, "=")
+		if allow[strings.ToUpper(k)] {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+func (w *Workspace) run(ctx context.Context, command string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.timeout)
+	defer cancel()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command)
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	}
+	configureCommand(cmd)
+	cmd.Dir = w.root
+	cmd.Env = minimalEnv()
+	cmd.WaitDelay = 2 * time.Second
+	var out limitedOutput
+	out.limit = w.maxChars * 3
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	e := cmd.Run()
+	if ctx.Err() != nil {
+		return out.String(), fmt.Errorf("command stopped: %w", ctx.Err())
+	}
+	if e != nil {
+		return out.String(), e
+	}
+	return "Exit 0\n" + out.String(), nil
+}
+func toolDetail(a ToolArgs) string {
+	switch a.Op {
+	case "run":
+		return a.Command
+	case "read":
+		return fmt.Sprintf("%s · lines %d–%d", a.Path, a.Start, a.End)
+	case "search", "glob":
+		return a.Query + " " + a.Filter
+	case "edit":
+		if len(a.Edits) > 0 {
+			return fmt.Sprintf("%d atomic replacements", len(a.Edits))
+		}
+		return capText("Replace:\n"+a.Old+"\nWith:\n"+a.New, 600)
+	case "write":
+		return capText(a.Text, 600)
+	default:
+		return a.Path
+	}
+}
+func (w *Workspace) execute(ctx context.Context, a ToolArgs, allowEdits bool, approve Approve) string {
+	if ctx.Err() != nil {
+		return "ERROR: cancelled"
+	}
+	if a.Op == "run" {
+		if strings.TrimSpace(a.Command) == "" || len(a.Command) > 12000 {
+			return "ERROR: invalid command"
+		}
+		if !approve("run", w.root, a.Command) {
+			return "DENIED: command not approved"
+		}
+		out, e := w.run(ctx, a.Command)
+		if e != nil {
+			out = "ERROR: " + e.Error() + "\n" + out
+		}
+		return capText(out, w.maxChars)
+	}
+	if a.Op != "list" && a.Op != "glob" && a.Op != "read" && a.Op != "search" && a.Op != "write" && a.Op != "edit" {
+		return "ERROR: unknown op"
+	}
+	if (a.Op == "write" || a.Op == "edit" || a.Op == "read") && a.Path == "" {
+		return "ERROR: path required"
+	}
+	path, e := w.resolve(a.Path, a.Op == "write")
+	if e != nil {
+		return "ERROR: " + e.Error()
+	}
+	var out string
+	switch a.Op {
+	case "list":
+		out, e = w.list(ctx, path, a.Depth)
+	case "glob":
+		out, e = w.glob(ctx, path, a.Query)
+	case "read":
+		out, e = w.read(path, a)
+	case "search":
+		out, e = w.searchWith(ctx, path, a)
+	case "write", "edit":
+		old := ""
+		existed := false
+		mode := fs.FileMode(0644)
+		if info, err := os.Stat(path); err == nil {
+			existed = true
+			old, e = readText(path, 2<<20)
+			if e != nil {
+				return "ERROR: " + e.Error()
+			}
+			mode = info.Mode().Perm()
+		} else if !os.IsNotExist(err) || a.Op == "edit" {
+			return "ERROR: " + err.Error()
+		}
+		newText := a.Text
+		if a.Op == "edit" {
+			newText, e = applyEdits(old, a)
+			if e != nil {
+				return "ERROR: " + e.Error()
+			}
+		}
+		if existed && newText == old {
+			return fmt.Sprintf("OK: %s unchanged (already matches requested content).", a.Path)
+		}
+		if len(newText) > 2<<20 {
+			return "ERROR: output file too large"
+		}
+		detail := changePreview(old, newText)
+		if !allowEdits && !approve(a.Op, a.Path, detail) {
+			return "DENIED: edit not approved"
+		}
+		// Re-resolve after approval to avoid editing a changed/outside path.
+		target, err := w.resolve(a.Path, a.Op == "write")
+		if err != nil || target != path {
+			return "ERROR: target changed while awaiting approval"
+		}
+		if ctx.Err() != nil {
+			return "ERROR: cancelled"
+		}
+		if info, err := os.Stat(path); err == nil {
+			check, readErr := readText(path, 2<<20)
+			if !existed || readErr != nil || check != old || !info.Mode().IsRegular() {
+				return "ERROR: file changed while awaiting approval"
+			}
+		} else if existed || !os.IsNotExist(err) {
+			return "ERROR: file changed while awaiting approval"
+		}
+		e = atomicWrite(path, newText, mode)
+		out = fmt.Sprintf("OK: %s updated (%d bytes).", a.Path, len(newText))
+	}
+	if e != nil {
+		return "ERROR: " + e.Error()
+	}
+	return capText(out, w.maxChars)
+}

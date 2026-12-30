@@ -1,0 +1,402 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+)
+
+const zhiyinURL = "https://appear-panhandle-eggbeater.ngrok-free.dev/v1"
+
+type Profile struct {
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	BaseURL   string      `json:"baseURL"`
+	KeyCipher []byte      `json:"keyCipher,omitempty"`
+	Models    []ModelInfo `json:"models,omitempty"`
+}
+type Chat struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Updated  int64     `json:"updated"`
+	Config   Config    `json:"config"`
+	Events   []Event   `json:"events"`
+	History  []Message `json:"history,omitempty"`
+	Project  string    `json:"project,omitempty"`
+	Provider string    `json:"provider,omitempty"`
+	Mode     string    `json:"mode,omitempty"`
+}
+type DiskState struct {
+	Profiles []*Profile `json:"profiles"`
+	Chats    []*Chat    `json:"chats"`
+	Active   string     `json:"active"`
+}
+type PublicProfile struct {
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	BaseURL  string      `json:"baseURL"`
+	HasKey   bool        `json:"hasKey"`
+	KeySaved bool        `json:"keySaved"`
+	Models   []ModelInfo `json:"models,omitempty"`
+}
+type ChatSummary struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Updated int64  `json:"updated"`
+}
+type PublicState struct {
+	Profiles []PublicProfile `json:"profiles"`
+	Chats    []ChatSummary   `json:"chats"`
+	Active   string          `json:"active"`
+	Config   Config          `json:"config"`
+	Events   []Event         `json:"events"`
+	Busy     bool            `json:"busy"`
+}
+
+func defaultConfig() Config {
+	return Config{ProfileID: "zhiyin", Model: "qwen35", Reasoning: "light", Context: 16384, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native"}
+}
+func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
+func newState() *DiskState {
+	chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: defaultConfig(), Events: []Event{}}
+	return &DiskState{Profiles: []*Profile{{ID: "zhiyin", Name: "知音", BaseURL: zhiyinURL, Models: []ModelInfo{{"qwen35", 16384, 4096}, {"gemma4", 16384, 4096}, {"piano", 8192, 4096}, {"base", 8192, 4096}}}}, Chats: []*Chat{chat}, Active: chat.ID}
+}
+func dataDir() string {
+	if runtime.GOOS == "windows" {
+		if v := os.Getenv("LOCALAPPDATA"); v != "" {
+			return filepath.Join(v, "TinyHelper")
+		}
+	}
+	dir, e := os.UserConfigDir()
+	if e != nil {
+		return filepath.Join(os.TempDir(), "TinyHelper")
+	}
+	return filepath.Join(dir, "TinyHelper")
+}
+func (a *App) loadStore(dir string) error {
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.storePath = filepath.Join(dir, "state.json")
+	b, e := os.ReadFile(a.storePath)
+	if e == nil {
+		var state DiskState
+		if e = json.Unmarshal(b, &state); e != nil {
+			return fmt.Errorf("无法读取本地历史（原文件未修改）：%w", e)
+		}
+		if len(state.Profiles) == 0 || len(state.Chats) == 0 {
+			return errors.New("本地历史格式无效（原文件未修改）")
+		}
+		a.state = &state
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	for _, p := range a.state.Profiles {
+		if len(p.KeyCipher) > 0 {
+			if key, err := unprotectKey(p.KeyCipher); err == nil {
+				a.vault[p.ID] = key
+			}
+		}
+	}
+	if a.chatLocked(a.state.Active) == nil {
+		a.state.Active = a.state.Chats[0].ID
+	}
+	a.loadChatLocked(a.state.Active)
+	return a.saveLocked()
+}
+func (a *App) activeLocked() *Chat { return a.chatLocked(a.state.Active) }
+func (a *App) chatLocked(id string) *Chat {
+	for _, c := range a.state.Chats {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+func (a *App) profileLocked(id string) *Profile {
+	for _, p := range a.state.Profiles {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+func (a *App) loadChatLocked(id string) {
+	c := a.chatLocked(id)
+	if c == nil {
+		return
+	}
+	a.state.Active = id
+	a.history = append([]Message(nil), c.History...)
+	a.project = c.Project
+	a.provider = c.Provider
+	a.mode = c.Mode
+}
+func (a *App) syncChatLocked() {
+	c := a.activeLocked()
+	if c == nil {
+		return
+	}
+	c.History = append([]Message(nil), a.history...)
+	c.Project = a.project
+	c.Provider = a.provider
+	c.Mode = a.mode
+}
+func (a *App) saveLocked() error {
+	if a.storePath == "" {
+		return nil
+	}
+	b, e := json.Marshal(a.state)
+	if e != nil {
+		return e
+	}
+	if e = atomicWrite(a.storePath, string(b), 0600); e == nil {
+		a.lastSave = time.Now()
+	}
+	return e
+}
+func (a *App) publicLocked() PublicState {
+	p := PublicState{Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy}
+	for _, r := range a.state.Profiles {
+		p.Profiles = append(p.Profiles, PublicProfile{r.ID, r.Name, r.BaseURL, a.vault[r.ID] != "", len(r.KeyCipher) > 0 && a.vault[r.ID] != "", r.Models})
+	}
+	for _, c := range a.state.Chats {
+		p.Chats = append(p.Chats, ChatSummary{c.ID, c.Title, c.Updated})
+	}
+	sort.SliceStable(p.Chats, func(i, j int) bool { return p.Chats[i].Updated > p.Chats[j].Updated })
+	if c := a.activeLocked(); c != nil {
+		p.Config = safeConfig(c.Config)
+		p.Events = append(p.Events, c.Events...)
+	}
+	return p
+}
+func (a *App) resolveConfig(c Config) (Config, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c.ProfileID != "" {
+		p := a.profileLocked(c.ProfileID)
+		if p == nil {
+			return c, errors.New("选择的连接不存在")
+		}
+		c.BaseURL = p.BaseURL
+		c.APIKey = a.vault[p.ID]
+	}
+	return cleanConfig(c)
+}
+func (a *App) record(e Event) {
+	// Live streaming text stays in memory and is checkpointed at most twice
+	// per second; every tool/turn boundary is immediately persisted.
+	if e.Kind == "status" {
+		return
+	}
+	if e.Kind == "approval" {
+		e.Kind = "approval_history"
+		e.ID = ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := a.activeLocked()
+	if c == nil {
+		return
+	}
+	if (e.Kind == "text" || e.Kind == "reasoning") && len(c.Events) > 0 && c.Events[len(c.Events)-1].Kind == e.Kind {
+		c.Events[len(c.Events)-1].Text += e.Text
+	} else {
+		c.Events = append(c.Events, e)
+	}
+	c.Updated = time.Now().UnixMilli()
+	if (e.Kind != "text" && e.Kind != "reasoning") || time.Since(a.lastSave) > 500*time.Millisecond {
+		if err := a.saveLocked(); err != nil {
+			a.storageError = err.Error()
+		}
+	}
+}
+func (a *App) stateAPI(mux *http.ServeMux) {
+	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		writeJSON(w, 200, a.publicLocked())
+	})
+	mux.HandleFunc("/api/chat/new", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.busy {
+			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
+			return
+		}
+		a.syncChatLocked()
+		cfg := defaultConfig()
+		if c := a.activeLocked(); c != nil {
+			cfg = safeConfig(c.Config)
+		}
+		chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: cfg, Events: []Event{}}
+		a.state.Chats = append(a.state.Chats, chat)
+		a.loadChatLocked(chat.ID)
+		a.saveResponse(w)
+	})
+	mux.HandleFunc("/api/chat/select", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.busy {
+			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
+			return
+		}
+		if a.chatLocked(req.ID) == nil {
+			writeJSON(w, 404, map[string]string{"error": "对话不存在"})
+			return
+		}
+		a.syncChatLocked()
+		a.loadChatLocked(req.ID)
+		a.saveResponse(w)
+	})
+	mux.HandleFunc("/api/chat/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.busy {
+			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
+			return
+		}
+		if a.chatLocked(req.ID) == nil {
+			writeJSON(w, 404, map[string]string{"error": "对话不存在"})
+			return
+		}
+		a.syncChatLocked()
+		for i, c := range a.state.Chats {
+			if c.ID == req.ID {
+				a.state.Chats = append(a.state.Chats[:i], a.state.Chats[i+1:]...)
+				break
+			}
+		}
+		if len(a.state.Chats) == 0 {
+			a.state.Chats = append(a.state.Chats, &Chat{ID: randomToken(), Title: "新对话", Config: defaultConfig(), Updated: time.Now().UnixMilli(), Events: []Event{}})
+		}
+		if a.state.Active == req.ID {
+			a.loadChatLocked(a.state.Chats[0].ID)
+		}
+		a.saveResponse(w)
+	})
+	mux.HandleFunc("/api/chat/settings", func(w http.ResponseWriter, r *http.Request) {
+		var cfg Config
+		if !decode(w, r, &cfg) {
+			return
+		}
+		c, e := a.resolveConfig(cfg)
+		if e != nil {
+			writeJSON(w, 400, map[string]string{"error": e.Error()})
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.busy || (cfg.ChatID != "" && cfg.ChatID != a.state.Active) {
+			writeJSON(w, 409, map[string]string{"error": "任务进行中或对话已切换"})
+			return
+		}
+		if chat := a.activeLocked(); chat != nil {
+			chat.Config = safeConfig(c)
+		}
+		a.saveResponse(w)
+	})
+	mux.HandleFunc("/api/profile/save", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			BaseURL string `json:"baseURL"`
+			Key     string `json:"key"`
+			Clear   bool   `json:"clear"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
+			writeJSON(w, 400, map[string]string{"error": "请输入连接名称"})
+			return
+		}
+		cc, e := cleanConfig(Config{BaseURL: req.BaseURL})
+		if e != nil {
+			writeJSON(w, 400, map[string]string{"error": e.Error()})
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.busy {
+			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
+			return
+		}
+		var p *Profile
+		if req.ID != "" {
+			p = a.profileLocked(req.ID)
+			if p == nil {
+				writeJSON(w, 404, map[string]string{"error": "连接不存在"})
+				return
+			}
+		} else {
+			p = &Profile{ID: randomToken()}
+			a.state.Profiles = append(a.state.Profiles, p)
+		}
+		// Changing the endpoint must not carry an old credential to a new server.
+		if p.BaseURL != "" && p.BaseURL != cc.BaseURL {
+			p.KeyCipher = nil
+			delete(a.vault, p.ID)
+			p.Models = nil
+		}
+		p.Name = name
+		if p.ID == "zhiyin" {
+			p.Name = "知音"
+		}
+		p.BaseURL = cc.BaseURL
+		if req.Clear {
+			p.KeyCipher = nil
+			delete(a.vault, p.ID)
+		}
+		if req.Key != "" && !req.Clear {
+			key := strings.TrimSpace(req.Key)
+			if len(key) > 4096 {
+				writeJSON(w, 400, map[string]string{"error": "密钥过长"})
+				return
+			}
+			a.vault[p.ID] = key
+			ciphertext, err := protectKey(key)
+			if err == nil {
+				p.KeyCipher = ciphertext
+			} else {
+				p.KeyCipher = nil
+			}
+		}
+		if chat := a.activeLocked(); chat != nil {
+			chat.Config.ProfileID = p.ID
+			if p.ID != "zhiyin" && len(p.Models) == 0 {
+				chat.Config.Model = ""
+			}
+		}
+		a.saveResponse(w)
+	})
+}
+func (a *App) saveResponse(w http.ResponseWriter) {
+	if e := a.saveLocked(); e != nil {
+		writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + e.Error()})
+		return
+	}
+	writeJSON(w, 200, a.publicLocked())
+}
