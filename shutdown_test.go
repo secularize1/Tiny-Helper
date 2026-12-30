@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,5 +87,74 @@ func TestClosingCancelsPendingApprovalAndDrains(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Join(root, "never.txt")); !os.IsNotExist(e) {
 		t.Fatalf("unapproved write occurred: %v", e)
+	}
+}
+
+func TestLocalConnectionsDrainActiveAndCloseSpeculative(t *testing.T) {
+	tracker := &localConnections{}
+	handlerEntered := make(chan struct{})
+	allowFinish := make(chan struct{})
+	server := &http.Server{ConnState: tracker.track, ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(handlerEntered)
+		<-allowFinish
+		w.Write([]byte("actual request completed"))
+	})}
+	nl, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer server.Close()
+	go server.Serve(nl)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	result := make(chan string, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+nl.Addr().String(), nil)
+		r, e := http.DefaultClient.Do(req)
+		if e != nil {
+			result <- e.Error()
+			return
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		result <- string(b)
+	}()
+	select {
+	case <-handlerEntered:
+	case <-ctx.Done():
+		t.Fatal("active request not reached")
+	}
+	idle, e := net.Dial("tcp", nl.Addr().String())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer idle.Close()
+	for {
+		tracker.mu.Lock()
+		n := len(tracker.unused)
+		tracker.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("speculative connection not tracked")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	tracker.closeUnused()
+	server.SetKeepAlivesEnabled(false)
+	go func() { time.Sleep(75 * time.Millisecond); close(allowFinish) }()
+	shutdownCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	if e = server.Shutdown(shutdownCtx); e != nil {
+		t.Fatal("graceful drain failed", e)
+	}
+	if got := <-result; got != "actual request completed" {
+		t.Fatal("active handler interrupted", got)
+	}
+	_ = idle.SetReadDeadline(time.Now().Add(time.Second))
+	if _, e = idle.Read(make([]byte, 1)); e == nil {
+		t.Fatal("unused socket was not closed")
 	}
 }

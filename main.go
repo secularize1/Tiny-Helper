@@ -1047,7 +1047,8 @@ func main() {
 		return
 	}
 	link := "http://" + ln.Addr().String() + "/#" + a.token
-	server := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	connections := &localConnections{}
+	server := &http.Server{Handler: a.handler(), ConnState: connections.track, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	if *noBrowser {
 		fmt.Println(link)
 		if e = server.Serve(ln); e != nil && !errors.Is(e, http.ErrServerClosed) {
@@ -1066,7 +1067,9 @@ func main() {
 	// Keep the instance lock held until every HTTP handler is finished.
 	// A closing window cancels active tools and waits for their checkpoints.
 	a.beginClosing()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	connections.closeUnused()
+	server.SetKeepAlivesEnabled(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	e = server.Shutdown(ctx)
 	cancel()
 	if e != nil {
