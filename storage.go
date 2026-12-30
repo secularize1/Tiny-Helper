@@ -60,6 +60,7 @@ type PublicState struct {
 	Config   Config          `json:"config"`
 	Events   []Event         `json:"events"`
 	Busy     bool            `json:"busy"`
+	RunID    string          `json:"runID,omitempty"`
 }
 
 func defaultConfig() Config {
@@ -181,7 +182,7 @@ func (a *App) saveLocked() error {
 	return e
 }
 func (a *App) publicLocked() PublicState {
-	p := PublicState{Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy}
+	p := PublicState{Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID}
 	for _, r := range a.state.Profiles {
 		p.Profiles = append(p.Profiles, PublicProfile{r.ID, r.Name, r.BaseURL, a.vault[r.ID] != "", len(r.KeyCipher) > 0 && a.vault[r.ID] != "", r.Models})
 	}
@@ -329,9 +330,18 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			return
 		}
 		if chat := a.activeLocked(); chat != nil {
-			chat.Config = safeConfig(c)
+			next := safeConfig(c)
+			if next != chat.Config {
+				old := chat.Config
+				chat.Config = next
+				if err := a.saveLocked(); err != nil {
+					chat.Config = old
+					writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
+					return
+				}
+			}
 		}
-		a.saveResponse(w)
+		writeJSON(w, 200, a.publicLocked())
 	})
 	mux.HandleFunc("/api/profile/save", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -342,6 +352,11 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			Clear   bool   `json:"clear"`
 		}
 		if !decode(w, r, &req) {
+			return
+		}
+		key := strings.TrimSpace(req.Key)
+		if len(key) > 4096 && !req.Clear {
+			writeJSON(w, 400, map[string]string{"error": "密钥过长"})
 			return
 		}
 		name := strings.TrimSpace(req.Name)
@@ -361,6 +376,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			return
 		}
 		var p *Profile
+		oldCount := len(a.state.Profiles)
 		if req.ID != "" {
 			p = a.profileLocked(req.ID)
 			if p == nil {
@@ -370,6 +386,13 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		} else {
 			p = &Profile{ID: randomToken()}
 			a.state.Profiles = append(a.state.Profiles, p)
+		}
+		oldProfile := *p
+		oldKey, hadKey := a.vault[p.ID]
+		chat := a.activeLocked()
+		var oldConfig Config
+		if chat != nil {
+			oldConfig = chat.Config
 		}
 		// Changing the endpoint must not carry an old credential to a new server.
 		if p.BaseURL != "" && p.BaseURL != cc.BaseURL {
@@ -387,11 +410,6 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			delete(a.vault, p.ID)
 		}
 		if req.Key != "" && !req.Clear {
-			key := strings.TrimSpace(req.Key)
-			if len(key) > 4096 {
-				writeJSON(w, 400, map[string]string{"error": "密钥过长"})
-				return
-			}
 			a.vault[p.ID] = key
 			ciphertext, err := protectKey(key)
 			if err == nil {
@@ -400,13 +418,27 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 				p.KeyCipher = nil
 			}
 		}
-		if chat := a.activeLocked(); chat != nil {
+		if chat != nil {
 			chat.Config.ProfileID = p.ID
 			if p.ID != "zhiyin" && len(p.Models) == 0 {
 				chat.Config.Model = ""
 			}
 		}
-		a.saveResponse(w)
+		if err := a.saveLocked(); err != nil {
+			*p = oldProfile
+			a.state.Profiles = a.state.Profiles[:oldCount]
+			if hadKey {
+				a.vault[p.ID] = oldKey
+			} else {
+				delete(a.vault, p.ID)
+			}
+			if chat != nil {
+				chat.Config = oldConfig
+			}
+			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
+			return
+		}
+		writeJSON(w, 200, a.publicLocked())
 	})
 }
 func (a *App) saveResponse(w http.ResponseWriter) {

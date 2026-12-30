@@ -157,7 +157,7 @@ func TestAgentEndToEnd(t *testing.T) {
 		t.Fatal(res.Status)
 	}
 	res.Body.Close()
-	res = postLocal(t, local, a, "/api/run", RunInput{c, "Read and change a.txt"})
+	res = postLocal(t, local, a, "/api/run", RunInput{Config: c, Prompt: "Read and change a.txt"})
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		t.Fatal(res.Status)

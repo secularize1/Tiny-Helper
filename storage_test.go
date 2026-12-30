@@ -56,7 +56,7 @@ func TestPersistentConversationAndProfiles(t *testing.T) {
 		t.Fatal(res.Status)
 	}
 	res.Body.Close()
-	res = postLocal(t, local, a, "/api/run", RunInput{cfg, "remember this conversation"})
+	res = postLocal(t, local, a, "/api/run", RunInput{Config: cfg, Prompt: "remember this conversation"})
 	if res.StatusCode != 200 {
 		t.Fatal(res.Status)
 	}
