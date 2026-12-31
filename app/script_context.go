@@ -79,12 +79,14 @@ func readScriptContext(ctx context.Context, w *Workspace, path string, emit func
 	}
 	args := ToolArgs{Op: "read", Path: path}
 	emit(Event{Kind: "tool", Op: "read", Path: path, Source: "runtime_context", Text: "框架读取用户指定脚本 · " + path})
-	out := w.execute(ctx, args, false, func(string, string, string) bool { return false })
+	reader := *w
+	reader.maxChars = min(w.maxChars, 1800)
+	out := reader.execute(ctx, args, false, func(string, string, string) bool { return false })
 	emit(Event{Kind: "tool_result", Op: "read", Path: path, Source: "runtime_context", Text: out})
 	if strings.HasPrefix(out, "ERROR:") || strings.HasPrefix(out, "DENIED:") {
 		return ""
 	}
-	return runtimeContextPrefix + fmt.Sprintf("Path (data): %q\nActual source excerpt:\n%s", path, capText(out, 1800))
+	return runtimeContextPrefix + fmt.Sprintf("Path (data): %q\nActual source excerpt:\n%s", path, out)
 }
 
 // An obvious, user-named script that is to be created or repaired should

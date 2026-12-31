@@ -242,6 +242,16 @@ func (w *Workspace) list(ctx context.Context, path string, maxDepth int) (string
 	}
 	return b.String(), nil
 }
+
+// A read page must describe the exact contiguous source it delivers, not the
+// wider requested range. Keep metadata outside the original file bytes.
+func rawReadHeader(start, end, total int) string {
+	if end < total {
+		return fmt.Sprintf("Raw lines %d–%d of %d (this header is not file text; next read start=%d if needed):\n", start, end, total, end+1)
+	}
+	return fmt.Sprintf("Raw lines %d–%d of %d (this header is not file text):\n", start, end, total)
+}
+
 func (w *Workspace) read(path string, args ToolArgs) (string, error) {
 	text, e := readText(path, 2<<20)
 	if e != nil {
@@ -252,36 +262,50 @@ func (w *Workspace) read(path string, args ToolArgs) (string, error) {
 	if start < 1 {
 		start = 1
 	}
-	if end < start {
-		end = start + 99
-	}
-	if end > start+399 {
-		end = start + 399
-	}
 	if start > len(lines) {
 		return fmt.Sprintf("File has %d lines.", len(lines)), nil
 	}
-	if end > len(lines) {
-		end = len(lines)
+	if end < start {
+		end = start + 99
 	}
-	// Return exact raw text for a full read. Synthetic line labels are easy
-	// for small models to copy back into edits, corrupting the old-text match.
-	// Ranged reads keep only an explicit metadata header and raw slice.
+	end = min(end, start+399, len(lines))
+	// Preserve exact bytes for complete short reads, including line endings
+	// and no final newline. Only protect prefixes that resemble tool metadata.
 	if start == 1 && end == len(lines) {
 		if text == "" {
 			return "(empty file: 0 bytes)", nil
 		}
-		// A literal error-like prefix in a file is data, not a tool failure.
-		if strings.HasPrefix(text, "ERROR:") || strings.HasPrefix(text, "DENIED:") || strings.HasPrefix(text, "OK:") {
-			return "Raw file text (header not part of file):\n" + text, nil
+		out := text
+		if strings.HasPrefix(text, "ERROR:") || strings.HasPrefix(text, "DENIED:") || strings.HasPrefix(text, "OK:") || strings.HasPrefix(text, "Raw lines ") || strings.HasPrefix(text, "Raw file text (header not part of file):") {
+			out = "Raw file text (header not part of file):\n" + text
 		}
-		return text, nil
+		if utf8.RuneCountInString(out) <= w.maxChars {
+			return out, nil
+		}
 	}
-	raw := strings.Join(lines[start-1:end], "\n")
-	if end < len(lines) {
+	// Select only full lines that fit, counting the actual metadata too.
+	// Generic head/tail capping here would silently break the claimed range
+	// and sometimes splice two different lines into a bogus edit anchor.
+	servedEnd, count := start-1, 0
+	for i := start; i <= end; i++ {
+		count += utf8.RuneCountInString(lines[i-1])
+		if i < len(lines) {
+			count++ // Preserve LF and any CR already in the original line.
+		}
+		header := rawReadHeader(start, i, len(lines))
+		if count+utf8.RuneCountInString(header) > w.maxChars {
+			break
+		}
+		servedEnd = i
+	}
+	if servedEnd < start {
+		return "", fmt.Errorf("line %d exceeds the read output budget (%d characters including metadata); no complete line returned. Increase tool output characters, use a focused search, or request an approved terminal text excerpt if permitted.", start, w.maxChars)
+	}
+	raw := strings.Join(lines[start-1:servedEnd], "\n")
+	if servedEnd < len(lines) {
 		raw += "\n"
 	}
-	return fmt.Sprintf("Raw lines %d–%d of %d (this header is not file text):\n", start, end, len(lines)) + raw, nil
+	return rawReadHeader(start, servedEnd, len(lines)) + raw, nil
 }
 
 // ** matches zero or more directory segments. Patterns without a slash

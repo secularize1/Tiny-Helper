@@ -109,6 +109,39 @@ func compactableMutation(group []Message) bool {
 	return err == nil && (args.Op == "write" || args.Op == "edit") && strings.HasPrefix(result, "OK:") && len(toolLedger(group)) == 1
 }
 
+// Context pruning may shorten even an originally exact read page. Never
+// retain its old range header while splicing the contents. The actual result
+// in the visible transcript/checkpoint remains unchanged.
+func compactToolResult(s string, limit int) string {
+	prefix := ""
+	body := s
+	if strings.HasPrefix(body, "TOOL RESULT\n") {
+		prefix = "TOOL RESULT\n"
+		body = strings.TrimPrefix(body, prefix)
+	} else if strings.HasPrefix(body, runtimeReadbackPrefix) {
+		// Preserve the special prefix used by textResult; don't let a
+		// compacted runtime result look like a fresh user instruction.
+		if meta, raw, ok := strings.Cut(body, "Actual read result:\n"); ok {
+			prefix, body = meta+"Actual read result:\n", raw
+		}
+	}
+	header, raw, ok := strings.Cut(body, "\n")
+	if !ok || !strings.HasPrefix(header, "Raw lines ") || !strings.Contains(header, "(this header is not file text") {
+		return capText(s, limit)
+	}
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	marker := prefix + "[File read truncated by context; original range omitted. Re-read if exact lines needed.]\n"
+	if utf8.RuneCountInString(marker) >= limit {
+		if strings.HasPrefix(prefix, runtimeReadbackPrefix) {
+			marker = runtimeReadbackPrefix + "[File read truncated; re-read if needed.]"
+		}
+		return capText(marker, limit)
+	}
+	return marker + capText(raw, limit-utf8.RuneCountInString(marker))
+}
+
 // Keep the exact current user request and the newest complete tool group.
 // Trim older results selectively before touching the newest result. Every
 // retained call keeps its own result and verbatim function arguments.
@@ -153,7 +186,7 @@ func compact(history, current []Message, c Config, target int, hint ...string) (
 			if utf8.RuneCountInString(cur[i].Content) <= limit {
 				continue
 			}
-			cur[i].Content = capText(cur[i].Content, limit)
+			cur[i].Content = compactToolResult(cur[i].Content, limit)
 			next := messageEstimate(cur[i])
 			total += next - cc[i]
 			cc[i] = next
