@@ -666,7 +666,15 @@ func readResponsesStream(r io.Reader, s *responsesStream) error {
 		if json.Unmarshal([]byte(raw), &event) != nil || kind != "" && kind != event.Type {
 			return responsesError("流式事件格式无效")
 		}
-		return s.consume(event)
+		if e := s.consume(event); e != nil {
+			return e
+		}
+		if s.terminal != nil {
+			if body, ok := r.(*providerStreamBody); ok {
+				body.terminalReceived()
+			}
+		}
+		return nil
 	}
 	for scan.Scan() {
 		line := scan.Text()
@@ -706,7 +714,14 @@ func readResponsesStream(r io.Reader, s *responsesStream) error {
 		}
 	}
 	if e := scan.Err(); e != nil {
-		return e
+		// A complete, validated terminal frame is authoritative even if
+		// the gateway leaves the connection open. Do not accept an
+		// incomplete trailing frame, generic read error or pre-terminal
+		// inactivity as success. All terminal item validation follows.
+		body, ok := r.(*providerStreamBody)
+		if !errors.Is(e, errProviderTerminalTail) || s.terminal == nil || data.Len() != 0 || eventType != "" || !ok || !body.endedLine() {
+			return e
+		}
 	}
 	if wire.N == 0 {
 		return responsesError("流式传输超过本地限制")

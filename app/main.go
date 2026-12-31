@@ -146,6 +146,7 @@ type App struct {
 	cancel               context.CancelFunc
 	runID                string
 	client               *http.Client
+	streamIdleTimeout    time.Duration // zero uses the fixed production read-idle limit
 	state                *DiskState
 	vault                map[string]string
 	storePath            string
@@ -286,6 +287,14 @@ func (a *App) requestWithQuery(ctx context.Context, c Config, method, path strin
 			param = strings.ReplaceAll(param, c.APIKey, "[key]")
 		}
 		return nil, &APIError{Status: res.StatusCode, Code: capText(code, 100), Param: capText(param, 100), Detail: capText(detail, 400), RetryAfter: parseRetryAfter(res.Header.Get("Retry-After"), time.Now())}
+	}
+	if method == "POST" && (path == "/chat/completions" || path == "/responses" || path == "/messages") &&
+		strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "text/event-stream") {
+		idle := a.streamIdleTimeout
+		if idle <= 0 {
+			idle = providerStreamIdleTimeout
+		}
+		res.Body = &providerStreamBody{ReadCloser: res.Body, idle: idle}
 	}
 	return res, nil
 }
