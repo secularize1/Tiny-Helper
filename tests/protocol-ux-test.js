@@ -1,0 +1,68 @@
+// Real desktop UI and actual loopback provider protocol HTTP fixtures. No
+// external provider calls or credential files; exercise explicit profile routing.
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),{spawn}=require('node:child_process'),{chromium}=require('playwright');
+(async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tiny-protocol-ux-')),workspace=path.join(dir,'workspace');fs.mkdirSync(workspace);let app,browser,page;const requests=[],errors=[];
+ const keys={responses:'responses-only-fixture-secret',anthropic:'anthropic-only-fixture-secret',chat:'chat-only-fixture-secret'};
+ const provider=http.createServer((req,res)=>{
+  res.setHeader('Content-Type','application/json');const auth=req.headers.authorization||'',anth=req.headers['x-api-key']||'',route=new URL(req.url,'http://fixture');
+  const responds=(o)=>res.end(JSON.stringify(o));
+  if(route.pathname==='/v1/models'){
+   requests.push({route:route.pathname,auth,anth,after:route.searchParams.get('after_id')});
+   if(anth===keys.anthropic){assert.equal(auth,'');assert.equal(req.headers['anthropic-version'],'2023-06-01');return responds(route.searchParams.has('after_id')?{data:[{id:'claude-extra',max_input_tokens:80000,max_tokens:4096}],has_more:false,last_id:'claude-extra'}:{data:[{id:'claude-fixture',max_input_tokens:100000,max_tokens:2048}],has_more:true,last_id:'claude-fixture'})}
+   assert.equal(anth,'');assert.equal(req.headers['anthropic-version'],undefined);
+   if(auth==='Bearer '+keys.responses)return responds({data:[{id:'response-fixture',context_length:65536,max_output_tokens:2048}]});
+   if(auth==='Bearer '+keys.chat)return responds({data:[{id:'chat-fixture',context_length:65536,max_output_tokens:2048}]});
+   res.statusCode=401;return responds({error:{message:'wrong fixture key'}});
+  }
+  let chunks=[];req.on('data',d=>chunks.push(d));req.on('end',()=>{
+   const b=JSON.parse(Buffer.concat(chunks)),serialized=JSON.stringify(b);requests.push({route:route.pathname,auth,anth,body:b});
+   if(route.pathname==='/v1/responses'){
+    assert.equal(auth,'Bearer '+keys.responses);assert.equal(anth,'');assert.equal(b.store,false);assert(!Object.hasOwn(b,'messages'));assert.equal(b.max_output_tokens,2048);assert(b.tools.every(t=>t.type==='function'&&t.name&&t.parameters&&!t.function));
+    if(!b.input.some(i=>i.type==='function_call_output'))return responds({id:'resp_one',status:'completed',output:[{id:'fc_write',type:'function_call',status:'completed',call_id:'call_write',name:'write_file',arguments:JSON.stringify({path:'response.txt',text:'verified response file'})}],usage:{input_tokens:100,output_tokens:20,total_tokens:120,input_tokens_details:{cached_tokens:40}}});
+    assert(b.input.some(i=>i.type==='function_call_output'&&i.call_id==='call_write'&&i.output.includes('OK:')));
+    return responds({id:'resp_two',status:'completed',output:[{id:'msg_two',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Native Responses done.'}]}],usage:{input_tokens:120,output_tokens:8,total_tokens:128}});
+   }
+   if(route.pathname==='/v1/messages'){
+    assert.equal(auth,'');assert.equal(anth,keys.anthropic);assert.equal(req.headers['anthropic-version'],'2023-06-01');assert.equal(b.max_tokens,2048);assert(!Object.hasOwn(b,'reasoning_effort'));assert(!serialized.includes('verified response file')&&!serialized.includes('response.txt'));assert(b.tools.every(t=>t.name&&t.input_schema&&!t.function));
+    const result=b.messages.at(-1).content.find?.(i=>i.type==='tool_result');
+    if(!result)return responds({id:'msg_first',type:'message',role:'assistant',stop_reason:'tool_use',content:[{type:'tool_use',id:'tool_write',name:'write_file',input:{path:'messages.txt',text:'verified messages file'}}],usage:{input_tokens:15,cache_creation_input_tokens:5,cache_read_input_tokens:10,output_tokens:12}});
+    assert.equal(result.tool_use_id,'tool_write');assert(result.content.includes('OK:'));return responds({id:'msg_last',type:'message',role:'assistant',stop_reason:'end_turn',content:[{type:'text',text:'Native Messages done.'}],usage:{input_tokens:20,cache_creation_input_tokens:5,cache_read_input_tokens:15,output_tokens:8}});
+   }
+   if(route.pathname==='/v1/chat/completions'){
+    assert.equal(auth,'Bearer '+keys.chat);assert.equal(anth,'');assert(!serialized.includes('verified messages file')&&!serialized.includes('messages.txt')&&!serialized.includes('ResponsesItems')&&!serialized.includes('response.txt'));return responds({choices:[{message:{role:'assistant',content:'Chat Completions done.'},finish_reason:'stop'}],usage:{prompt_tokens:20,completion_tokens:5,total_tokens:25}});
+   }
+   throw Error('unexpected protocol route '+route.pathname)
+  });
+ });await new Promise(r=>provider.listen(0,'127.0.0.1',r));
+ const base='http://127.0.0.1:'+provider.address().port+'/v1';
+ async function launch(data){app=spawn(process.env.TINY_BIN||path.resolve('TinyHelper-linux'),['--no-browser','--data-dir',data],{stdio:['ignore','pipe','pipe']});return new Promise((resolve,reject)=>{let out='';app.stdout.on('data',b=>{out+=b;const m=out.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(m)resolve(m[0])});app.on('error',reject);app.on('exit',c=>reject(Error('app exited '+c)));setTimeout(()=>reject(Error('start timeout')),10000).unref()})}
+ async function stop(){if(!app)return;const p=app;app=null;await new Promise(resolve=>{if(p.exitCode!==null)return resolve();p.once('exit',resolve);p.kill()})}
+ function api(url){const [host,t]=url.split('#');return async(ep,payload)=>{const r=await fetch(host+'api/'+ep,{method:payload===undefined?'GET':'POST',headers:{'X-Tiny-Token':t,'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload)});assert.equal(r.status,200,ep);return r.json()}}
+ async function send(text,done){await page.locator('#prompt').fill(text);await page.locator('#send').click();await page.getByText(done,{exact:true}).waitFor();await page.waitForFunction(()=>!running&&!state?.busy)}
+ async function connect(preset,protocol,url,key,name){await page.locator('#settingsButton').click();await page.locator('#tabConnection').click();await page.locator('#connectionPreset').selectOption(preset);assert.equal(await page.locator('#connectionProtocol').inputValue(),protocol);await page.locator('#profileName').fill(name);await page.locator('#baseURL').fill(url);await page.locator('#apiKey').fill(key);await page.locator('#connect').click();await page.waitForFunction(()=>document.querySelector('#connectStatus').textContent.includes('已连接'));await page.locator('#doneSettings').click();await page.locator('#settings').waitFor({state:'hidden'})}
+ try{
+  let data=path.join(dir,'data'),url=await launch(data),local=api(url);
+  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});page=await browser.newPage({viewport:{width:1160,height:800},deviceScaleFactor:1});page.on('pageerror',e=>errors.push(e.message));await page.emulateMedia({reducedMotion:'reduce'});await page.goto(url);await page.locator('#onboardDiscover').waitFor();
+  await page.locator('[data-preset=anthropic]').click();assert.equal(await page.locator('#onboardURL').inputValue(),'https://api.anthropic.com/v1');assert.equal(await page.locator('#onboardProtocol').inputValue(),'anthropic_messages');await page.locator('[data-preset=openai]').click();assert.equal(await page.locator('#onboardProtocol').inputValue(),'chat_completions');
+  await page.locator('#onboardKey').fill('do-not-carry');await page.locator('#onboardProtocol').selectOption('responses');assert.equal(await page.locator('#onboardKey').inputValue(),'');assert.equal(requests.length,0);
+  await page.screenshot({path:'/tmp/tiny-v1-onboard-protocol.png',animations:'disabled'});
+  await page.locator('#onboardURL').fill(base+'/responses');await page.locator('#onboardKey').fill(keys.responses);await page.locator('#onboardDiscover').click();await page.locator('#onboardModels').waitFor({state:'visible'});await page.locator('#onboardFinish').click();await page.locator('#onboarding').waitFor({state:'hidden'});
+  let state=await local('state');assert.equal(state.config.protocol,'responses');assert.equal(state.profiles[0].protocol,'responses');assert.equal(state.config.output,2048);assert(!JSON.stringify(state).includes(keys.responses));assert.match(await page.locator('#modelButton').getAttribute('title'),/Responses/);
+  await page.locator('#workspaceButton').click();await page.locator('#workspaceDraft').fill(workspace);await page.locator('#applyWorkspace').click();await page.locator('#workspaceDialog').waitFor({state:'hidden'});
+  await send('Create response.txt containing verified response file','Native Responses done.');assert.equal(fs.readFileSync(path.join(workspace,'response.txt'),'utf8'),'verified response file');
+  await connect('anthropic','anthropic_messages',base+'/messages',keys.anthropic,'Messages fixture');state=await local('state');assert.equal(state.config.protocol,'anthropic_messages');assert.equal(state.profiles.at(-1).models.length,2);assert.equal(state.profiles.at(-1).models[0].context_length,100000);assert.equal(state.config.output,2048);assert.equal(await page.locator('#effortButton').isEnabled(),false);assert.match(await page.locator('#effortButton').textContent(),/服务控制/);
+  await send('Create messages.txt containing verified messages file','Native Messages done.');assert.equal(fs.readFileSync(path.join(workspace,'messages.txt'),'utf8'),'verified messages file');
+  await page.locator('#metricsToggle').click();assert.match(await page.locator('#detailCacheCreation').textContent(),/10 tok/);assert.equal(await page.locator('#detailCacheCreation').isVisible(),true);await page.screenshot({path:'/tmp/tiny-v1-messages-usage.png',animations:'disabled'});await page.locator('#metricsClose').click();
+  const nativeID=state.config.profileID;await page.locator('#settingsButton').click();await page.locator('#tabConnection').click();assert.equal(await page.locator('#connectionProtocol').inputValue(),'anthropic_messages');await page.locator('#apiKey').fill('do-not-carry');await page.locator('#connectionProtocol').selectOption('chat_completions');assert.equal(await page.locator('#apiKey').inputValue(),'');assert.match(await page.locator('#connectionProtocolHint').textContent(),/清除旧密钥/);
+  await page.locator('#baseURL').fill(base+'/chat/completions');await page.locator('#apiKey').fill(keys.chat);await page.locator('#profileName').fill('Changed Chat fixture');await page.locator('#connect').click();await page.waitForFunction(()=>document.querySelector('#connectStatus').textContent.includes('已连接'));await page.locator('#doneSettings').click();await page.locator('#settings').waitFor({state:'hidden'});
+  state=await local('state');assert.equal(state.config.profileID,nativeID);assert.equal(state.config.protocol,'chat_completions');assert.equal(state.profiles.at(-1).models[0].id,'chat-fixture');assert.equal(await page.locator('#effortButton').isEnabled(),true);await send('Answer this new request','Chat Completions done.');
+  assert.equal(requests.filter(r=>r.route==='/v1/responses').length,2);assert.equal(requests.filter(r=>r.route==='/v1/messages').length,2);assert.equal(requests.filter(r=>r.route==='/v1/chat/completions').length,1);
+  await page.reload();await page.waitForFunction(()=>document.querySelector('#model').value==='chat-fixture');assert.equal((await local('state')).config.protocol,'chat_completions');
+  // Old 0.7.x state without protocol opens as Chat Completions, no wizard or migration reset.
+  await stop();const legacy=path.join(dir,'legacy');fs.mkdirSync(legacy);fs.writeFileSync(path.join(legacy,'state.json'),JSON.stringify({profiles:[{id:'legacy',name:'Legacy provider',baseURL:base,models:[{id:'legacy-model'}]}],chats:[{id:'old-chat',title:'Existing conversation',config:{profileID:'legacy',model:'legacy-model',mode:'chat',context:8192,output:1024,allowEdits:false,workspace:workspace},events:[{kind:'user',text:'legacy message preserved'}]}],active:'old-chat'}));
+  url=await launch(legacy);local=api(url);await page.goto(url);await page.waitForFunction(()=>document.querySelector('#model').value==='legacy-model');assert.equal((await local('state')).profiles[0].protocol,'chat_completions');assert.equal((await local('state')).config.allowEdits,false);assert.equal(await page.locator('#onboarding').isVisible(),false);await page.locator('#thread').getByText('legacy message preserved',{exact:true}).waitFor();await page.locator('#settingsButton').click();await page.locator('#tabConnection').click();assert.equal(await page.locator('#connectionProtocol').inputValue(),'chat_completions');await page.setViewportSize({width:390,height:650});await page.emulateMedia({colorScheme:'dark'});assert(await page.locator('#settings').evaluate(n=>{const r=n.getBoundingClientRect(),p=n.querySelector('#settingsPane');return r.left>=0&&r.right<=innerWidth&&p.scrollWidth<=p.clientWidth+1}));await page.screenshot({path:'/tmp/tiny-v1-legacy-narrow.png',animations:'disabled'});
+  assert.deepEqual(errors,[]);
+  console.log('Native protocol UX PASS: real Responses/Messages local tools and read-back, explicit per-profile routing, Anthropic paginated metadata and cache creation, key clearing, protocol switch isolates prior history, legacy migration and responsive settings.');
+ }finally{await browser?.close();await stop();await new Promise(r=>provider.close(r));fs.rmSync(dir,{recursive:true,force:true})}
+})().catch(e=>{console.error(e);process.exitCode=1});

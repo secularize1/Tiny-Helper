@@ -22,6 +22,17 @@ type requestOptions struct {
 }
 
 func (o requestOptions) body(c Config, msgs []Message) map[string]any {
+	// Do not serialize local native replay items into Chat Completions.
+	for i, m := range msgs {
+		if len(m.ResponsesItems) > 0 || len(m.AnthropicBlocks) > 0 {
+			msgs = append([]Message(nil), msgs...)
+			for j := i; j < len(msgs); j++ {
+				msgs[j].ResponsesItems = nil
+				msgs[j].AnthropicBlocks = nil
+			}
+			break
+		}
+	}
 	b := map[string]any{"model": c.Model, "messages": msgs, "stream": !o.nonStreaming}
 	if o.completionTokens {
 		b["max_completion_tokens"] = c.Output
@@ -68,15 +79,32 @@ func (o requestOptions) effectiveConfig(c Config) Config {
 	}
 	return c
 }
-func (o requestOptions) outputField() string {
+func (o requestOptions) outputField(c Config) string {
+	if c.Protocol == protocolResponses {
+		return "max_output_tokens"
+	}
+	if c.Protocol == protocolAnthropic {
+		return "max_tokens"
+	}
 	if o.completionTokens {
 		return "max_completion_tokens"
 	}
 	return "max_tokens"
 }
-func (o requestOptions) outputRejection(err error) (*APIError, bool) {
+func (o requestOptions) outputRejection(err error, c Config) (*APIError, bool) {
 	var e *APIError
-	if !errors.As(err, &e) || (e.Status != 400 && e.Status != 422) || strings.ToLower(strings.TrimSpace(e.Param)) != o.outputField() {
+	if !errors.As(err, &e) || (e.Status != 400 && e.Status != 422) {
+		return nil, false
+	}
+	param := strings.ToLower(strings.TrimSpace(e.Param))
+	// Native Messages errors often identify the offending field in the
+	// typed invalid_request_error message instead of a JSON param. Only
+	// an explicit leading "max_tokens:" (not incidental numbers) qualifies.
+	if param == "" && c.Protocol == protocolAnthropic && e.Code == "invalid_request_error" &&
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(e.Detail)), "max_tokens:") {
+		param = "max_tokens"
+	}
+	if param != o.outputField(c) {
 		return nil, false
 	}
 	// These are separate failure categories, not an independent output cap.
@@ -115,7 +143,7 @@ var explicitOutputCeiling = []*regexp.Regexp{
 }
 
 func (o requestOptions) rejectedOutputCeiling(err error, c Config) int {
-	e, ok := o.outputRejection(err)
+	e, ok := o.outputRejection(err, c)
 	if !ok || o.outputCeiling != 0 {
 		return 0
 	}
@@ -125,12 +153,10 @@ func (o requestOptions) rejectedOutputCeiling(err error, c Config) int {
 			return 0
 		}
 	}
-	otherField := "max_completion_tokens"
-	if o.completionTokens {
-		otherField = "max_tokens"
-	}
-	if strings.Contains(detail, otherField) {
-		return 0
+	for _, otherField := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
+		if otherField != o.outputField(c) && strings.Contains(detail, otherField) {
+			return 0
+		}
 	}
 	var limit int
 	matches := 0
@@ -182,6 +208,13 @@ func (o *requestOptions) adapt(err error, c Config) string {
 		strings.Contains(detail, "unexpected keyword") || strings.Contains(detail, "extra inputs are not permitted") ||
 		strings.Contains(detail, "unrecognized")
 	if !unsupported {
+		return ""
+	}
+	if effectiveProtocol(c.Protocol) != protocolChat {
+		if !o.nonStreaming && (param == "stream" || (param == "" && (strings.Contains(detail, "streaming is not supported") || strings.Contains(detail, "streaming not supported") || strings.Contains(detail, "stream=false")))) {
+			o.nonStreaming = true
+			return "兼容模式：服务仅支持非流式回答"
+		}
 		return ""
 	}
 	has := func(name string) bool {
@@ -237,7 +270,7 @@ func (a *App) completionWithOptions(ctx context.Context, c Config, msgs []Messag
 				continue
 			}
 		}
-		if _, ok := opts.outputRejection(err); ok {
+		if _, ok := opts.outputRejection(err, c); ok {
 			err = &outputSettingsError{cause: err}
 		}
 		return reply, usage, finish, err
@@ -248,6 +281,7 @@ func (a *App) completionWithOptions(ctx context.Context, c Config, msgs []Messag
 // the useful message merely because a code or parameter has a different type.
 type wireError struct {
 	Message string          `json:"message"`
+	Type    string          `json:"type"`
 	Code    json.RawMessage `json:"code"`
 	Param   json.RawMessage `json:"param"`
 }
@@ -256,7 +290,10 @@ func (w wireError) code() string {
 	if s := wireText(w.Code); s != "" {
 		return s
 	}
-	return strings.TrimSpace(string(w.Code))
+	if s := strings.TrimSpace(string(w.Code)); s != "" && s != "null" {
+		return s
+	}
+	return w.Type
 }
 
 // A provider that explicitly rejects tools can still be useful in Agent
@@ -284,4 +321,90 @@ func hasNativeHistory(history []Message) bool {
 		}
 	}
 	return false
+}
+
+// Shared streaming text redaction for native protocols. Hold a suffix that
+// could be the start of the API key so split deltas never disclose it.
+type providerStreamText struct {
+	key          string
+	raw, visible strings.Builder
+	pending      string
+	emit         func(Event)
+	mode         string
+	shown        bool
+}
+
+func (t *providerStreamText) publish(s string) {
+	if s == "" {
+		return
+	}
+	t.visible.WriteString(s)
+	if t.mode != "text" || t.shown {
+		t.emit(Event{Kind: "text", Text: s})
+	} else if !mightBeTextTool(t.visible.String()) {
+		t.shown = true
+		t.emit(Event{Kind: "text", Text: t.visible.String()})
+	}
+}
+func (t *providerStreamText) push(s string) {
+	if s == "" {
+		return
+	}
+	t.raw.WriteString(s)
+	if t.key == "" {
+		t.publish(s)
+		return
+	}
+	t.pending += s
+	for {
+		at := strings.Index(t.pending, t.key)
+		if at < 0 {
+			break
+		}
+		t.publish(t.pending[:at] + "[key]")
+		t.pending = t.pending[at+len(t.key):]
+	}
+	retain := min(len(t.key)-1, len(t.pending))
+	for retain > 0 && !strings.HasPrefix(t.key, t.pending[len(t.pending)-retain:]) {
+		retain--
+	}
+	t.publish(t.pending[:len(t.pending)-retain])
+	t.pending = t.pending[len(t.pending)-retain:]
+}
+func (t *providerStreamText) flush() { t.publish(t.pending); t.pending = "" }
+
+// Check decoded JSON string values too, so a provider cannot bypass credential
+// redaction by returning a unicode-escaped key in a local tool argument.
+func providerJSONContainsSecret(raw []byte, key string) bool {
+	if key == "" {
+		return false
+	}
+	if strings.Contains(string(raw), key) {
+		return true
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	var contains func(any) bool
+	contains = func(value any) bool {
+		switch x := value.(type) {
+		case string:
+			return strings.Contains(x, key)
+		case []any:
+			for _, e := range x {
+				if contains(e) {
+					return true
+				}
+			}
+		case map[string]any:
+			for k, e := range x {
+				if strings.Contains(k, key) || contains(e) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return contains(v)
 }

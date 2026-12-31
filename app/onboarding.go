@@ -20,9 +20,10 @@ type ModelBudget struct {
 	Output  int `json:"output"`
 }
 type onboardingConnection struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"baseURL"`
-	Key     string `json:"key"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"baseURL"`
+	Protocol string `json:"protocol"`
+	Key      string `json:"key"`
 }
 type onboardingDraft struct {
 	id         string
@@ -41,8 +42,9 @@ func validOnboardingConnection(in onboardingConnection) (onboardingConnection, e
 	if len(in.Key) > 4096 || strings.ContainsAny(in.Key, "\r\n") {
 		return in, errors.New("API 密钥格式无效")
 	}
-	c, err := cleanConfig(Config{BaseURL: in.BaseURL})
+	c, err := cleanConfig(Config{BaseURL: in.BaseURL, Protocol: in.Protocol})
 	in.BaseURL = c.BaseURL
+	in.Protocol = c.Protocol
 	return in, err
 }
 func sanitizeCatalog(raw []ModelInfo, key string) []ModelInfo {
@@ -123,6 +125,7 @@ func cloneBudgets(old map[string]ModelBudget) map[string]ModelBudget {
 	return m
 }
 func applySavedBudget(c Config, p *Profile) Config {
+	c.Protocol = effectiveProtocol(p.Protocol)
 	if b, ok := p.ModelBudgets[c.Model]; ok {
 		c.Context = b.Context
 		c.Output = b.Output
@@ -185,7 +188,7 @@ func (a *App) discoverOnboarding(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), onboardingDiscoveryTimeout)
 	defer cancel()
-	raw, e := a.models(ctx, Config{BaseURL: in.BaseURL, APIKey: in.Key})
+	raw, e := a.models(ctx, Config{BaseURL: in.BaseURL, APIKey: in.Key, Protocol: in.Protocol})
 	models := sanitizeCatalog(raw, in.Key)
 	failed := e != nil || len(models) == 0
 	// Manual entry is an explicit compatibility fallback, not a way to
@@ -290,7 +293,7 @@ func (a *App) commitOnboardingLocked(w http.ResponseWriter, in onboardingConnect
 		}
 		budgets[id] = b
 	}
-	p := &Profile{ID: randomToken(), Name: in.Name, BaseURL: in.BaseURL, Models: models, SelectedModels: selected, ModelBudgets: budgets}
+	p := &Profile{ID: randomToken(), Name: in.Name, BaseURL: in.BaseURL, Protocol: in.Protocol, Models: models, SelectedModels: selected, ModelBudgets: budgets}
 	if in.Key != "" {
 		if cipher, e := protectKey(in.Key); e == nil {
 			p.KeyCipher = cipher

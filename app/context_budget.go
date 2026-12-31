@@ -9,7 +9,11 @@ import (
 
 func messageEstimate(m Message) int {
 	b, _ := json.Marshal(m)
-	return (len(b)+2)/3 + 12
+	n := len(b)
+	for _, block := range m.AnthropicBlocks {
+		n += len(block) + 1
+	}
+	return (n+2)/3 + 12
 }
 func estimateOverhead(mode string) int {
 	n := 32
@@ -93,7 +97,7 @@ func groupEnd(messages []Message, start int) int {
 // instead of replaying a giant write_file payload. Only do this as a last
 // resort; do not drop reads, failed/unknown actions or mixed tool batches.
 func compactableMutation(group []Message) bool {
-	if len(group) != 2 || group[0].Role != "assistant" {
+	if len(group) != 2 || group[0].Role != "assistant" || len(group[0].ResponsesItems) > 0 || len(group[0].AnthropicBlocks) > 0 {
 		return false
 	}
 	var args ToolArgs
@@ -151,6 +155,13 @@ func compact(history, current []Message, c Config, target int, hint ...string) (
 	}
 	base := Message{Role: "system", Content: promptFor(c) + strings.Join(hint, "")}
 	cur := append([]Message(nil), current...)
+	opaqueCurrent := false
+	for _, m := range cur {
+		if len(m.ResponsesItems) > 0 || len(m.AnthropicBlocks) > 0 {
+			opaqueCurrent = true
+			break
+		}
+	}
 	hc, cc := make([]int, len(history)), make([]int, len(cur))
 	total := estimateOverhead(c.Mode) + messageEstimate(base)
 	for i, m := range history {
@@ -179,6 +190,9 @@ func compact(history, current []Message, c Config, target int, hint ...string) (
 	}
 	trimmed := make([]bool, len(cur))
 	trim := func(start, end, limit, budget int) {
+		if opaqueCurrent {
+			return
+		}
 		for i := start; i < end && total > budget; i++ {
 			if cur[i].Role != "tool" && !textResult(current, i) {
 				continue
@@ -202,7 +216,7 @@ func compact(history, current []Message, c Config, target int, hint ...string) (
 	currentOmitted := false
 	var omittedCurrent []Message
 	effective := target
-	for total > effective && curStart < newest {
+	for total > effective && curStart < newest && !opaqueCurrent {
 		end := groupEnd(current, curStart)
 		if end > newest {
 			break
@@ -219,7 +233,7 @@ func compact(history, current []Message, c Config, target int, hint ...string) (
 	for _, limit := range []int{1800, 600, 160} {
 		trim(newest, len(cur), limit, effective)
 	}
-	if total > effective && curStart == newest && compactableMutation(current[newest:]) {
+	if total > effective && curStart == newest && !opaqueCurrent && compactableMutation(current[newest:]) {
 		for i := newest; i < len(cur); i++ {
 			total -= cc[i]
 		}

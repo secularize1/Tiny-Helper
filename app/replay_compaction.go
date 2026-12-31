@@ -37,7 +37,7 @@ func replayMutation(group []Message) (replayCandidate, bool) {
 	// Deliberately restrict to an exact single completed write/edit group.
 	// Keep multi-call groups intact, every read/search, commands (including
 	// test output), failed/unknown/denied effects, user prompts and prose.
-	if len(group) != 2 || group[0].Role != "assistant" {
+	if len(group) != 2 || group[0].Role != "assistant" || len(group[0].ResponsesItems) > 0 || len(group[0].AnthropicBlocks) > 0 {
 		return replayCandidate{}, false
 	}
 	var args ToolArgs

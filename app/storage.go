@@ -17,6 +17,7 @@ type Profile struct {
 	ID             string                 `json:"id"`
 	Name           string                 `json:"name"`
 	BaseURL        string                 `json:"baseURL"`
+	Protocol       string                 `json:"protocol"`
 	KeyCipher      []byte                 `json:"keyCipher,omitempty"`
 	Models         []ModelInfo            `json:"models,omitempty"`
 	SelectedModels []string               `json:"selectedModels,omitempty"`
@@ -48,6 +49,7 @@ type PublicProfile struct {
 	ID             string                 `json:"id"`
 	Name           string                 `json:"name"`
 	BaseURL        string                 `json:"baseURL"`
+	Protocol       string                 `json:"protocol"`
 	HasKey         bool                   `json:"hasKey"`
 	KeySaved       bool                   `json:"keySaved"`
 	Models         []ModelInfo            `json:"models,omitempty"`
@@ -75,7 +77,7 @@ type PublicState struct {
 func defaultConfig() Config {
 	// Only fresh state defaults to automatic ordinary file edits. Stored
 	// settings are decoded as-is, so explicit/legacy false remains false.
-	return Config{Workspace: installedWorkspace(), Reasoning: "light", Context: 8192, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native", AllowEdits: true}
+	return Config{Protocol: protocolChat, Workspace: installedWorkspace(), Reasoning: "light", Context: 8192, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native", AllowEdits: true}
 }
 func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
 func newState() *DiskState {
@@ -118,6 +120,9 @@ func (a *App) loadStore(dir string) error {
 		return e
 	}
 	for _, p := range a.state.Profiles {
+		if p.Protocol == "" {
+			p.Protocol = protocolChat
+		}
 		if len(p.KeyCipher) > 0 {
 			if key, err := unprotectKey(p.KeyCipher); err == nil {
 				a.vault[p.ID] = key
@@ -131,9 +136,17 @@ func (a *App) loadStore(dir string) error {
 		if chat.Config.ProfileID == "" || a.profileLocked(chat.Config.ProfileID) == nil {
 			chat.Config.ProfileID = ""
 			chat.Config.Model = ""
+			chat.Config.Protocol = protocolChat
+		} else {
+			chat.Config.Protocol = effectiveProtocol(a.profileLocked(chat.Config.ProfileID).Protocol)
 		}
 		if chat.InFlight {
 			text := "上次任务意外中断。已保留最近的本地检查点；继续前请核对工作区，不会自动重复执行操作。"
+			if chat.Config.Protocol == protocolAnthropic || strings.Contains(chat.Provider, "|"+protocolAnthropic+"|") {
+				chat.History = projectInterruptedAnthropic(chat.History)
+				chat.CompactedGroups = nil
+				text += " Messages 签名推理不能在重启后恢复；已保留可见记录与文件，下次以新任务核验当前工作区，不重放中断的工具链。"
+			}
 			if len(chat.Recovery) > 0 {
 				text += "\n" + strings.Join(chat.Recovery, "\n")
 			}
@@ -213,7 +226,7 @@ func (a *App) saveLocked() error {
 func (a *App) publicLocked() PublicState {
 	p := PublicState{OnboardingPending: a.state.OnboardingPending, Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID, View: normalizeViewPrefs(a.state.View)}
 	for _, r := range a.state.Profiles {
-		p.Profiles = append(p.Profiles, PublicProfile{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, HasKey: a.vault[r.ID] != "", KeySaved: len(r.KeyCipher) > 0 && a.vault[r.ID] != "", Models: r.Models, SelectedModels: r.SelectedModels, ModelBudgets: r.ModelBudgets})
+		p.Profiles = append(p.Profiles, PublicProfile{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, Protocol: effectiveProtocol(r.Protocol), HasKey: a.vault[r.ID] != "", KeySaved: len(r.KeyCipher) > 0 && a.vault[r.ID] != "", Models: r.Models, SelectedModels: r.SelectedModels, ModelBudgets: r.ModelBudgets})
 	}
 	for _, c := range a.state.Chats {
 		p.Chats = append(p.Chats, ChatSummary{c.ID, c.Title, c.Updated})
@@ -242,6 +255,7 @@ func (a *App) resolveConfig(c Config, enforceCaps bool) (Config, error) {
 			return c, errors.New("选择的连接不存在")
 		}
 		c.BaseURL = p.BaseURL
+		c.Protocol = effectiveProtocol(p.Protocol)
 		c.APIKey = a.vault[p.ID]
 		models = p.Models
 	}
@@ -254,6 +268,7 @@ func (a *App) resolveConfig(c Config, enforceCaps bool) (Config, error) {
 func (a *App) resolveSettingsConfig(c Config) (Config, error) {
 	if c.ProfileID == "" && strings.TrimSpace(c.BaseURL) == "" {
 		c.Model = ""
+		c.Protocol = protocolChat
 		return normalizeConfig(c), nil
 	}
 	return a.resolveConfig(c, true)
@@ -480,11 +495,12 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("/api/profile/save", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			BaseURL string `json:"baseURL"`
-			Key     string `json:"key"`
-			Clear   bool   `json:"clear"`
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			BaseURL  string `json:"baseURL"`
+			Protocol string `json:"protocol"`
+			Key      string `json:"key"`
+			Clear    bool   `json:"clear"`
 		}
 		if !decode(w, r, &req) {
 			return
@@ -497,11 +513,6 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		name := strings.TrimSpace(req.Name)
 		if name == "" {
 			writeJSON(w, 400, map[string]string{"error": "请输入连接名称"})
-			return
-		}
-		cc, e := cleanConfig(Config{BaseURL: req.BaseURL})
-		if e != nil {
-			writeJSON(w, 400, map[string]string{"error": e.Error()})
 			return
 		}
 		a.mu.Lock()
@@ -518,7 +529,17 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 				writeJSON(w, 404, map[string]string{"error": "连接不存在"})
 				return
 			}
-		} else {
+		}
+		protocol := req.Protocol
+		if protocol == "" && p != nil {
+			protocol = effectiveProtocol(p.Protocol)
+		}
+		cc, e := cleanConfig(Config{BaseURL: req.BaseURL, Protocol: protocol})
+		if e != nil {
+			writeJSON(w, 400, map[string]string{"error": e.Error()})
+			return
+		}
+		if p == nil {
 			p = &Profile{ID: randomToken()}
 			a.state.Profiles = append(a.state.Profiles, p)
 		}
@@ -532,13 +553,14 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		}
 		// Changing the endpoint must not carry an old credential or managed
 		// model selection/budget to a new server, including inactive chats.
-		changedEndpoint := p.BaseURL != "" && p.BaseURL != cc.BaseURL
+		changedEndpoint := p.BaseURL != "" && (p.BaseURL != cc.BaseURL || effectiveProtocol(p.Protocol) != cc.Protocol)
 		oldOtherConfigs := map[*Chat]Config{}
 		if changedEndpoint {
 			for _, other := range a.state.Chats {
 				if other != chat && other.Config.ProfileID == p.ID {
 					oldOtherConfigs[other] = other.Config
 					other.Config.Model = ""
+					other.Config.Protocol = cc.Protocol
 					if len(oldProfile.ModelBudgets) > 0 {
 						other.Config.Context = defaultConfig().Context
 						other.Config.Output = defaultConfig().Output
@@ -557,6 +579,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		}
 		p.Name = name
 		p.BaseURL = cc.BaseURL
+		p.Protocol = cc.Protocol
 		if req.Clear {
 			p.KeyCipher = nil
 			delete(a.vault, p.ID)
@@ -571,10 +594,11 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			}
 		}
 		if chat != nil {
-			if chat.Config.ProfileID != p.ID || oldProfile.BaseURL != p.BaseURL {
+			if chat.Config.ProfileID != p.ID || changedEndpoint {
 				chat.Config.Model = ""
 			}
 			chat.Config.ProfileID = p.ID
+			chat.Config.Protocol = p.Protocol
 			if chat.Config.Model == "" && len(p.SelectedModels) > 0 {
 				chat.Config.Model = p.SelectedModels[0]
 				chat.Config = applySavedBudget(chat.Config, p)
@@ -636,6 +660,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			if chat.Config.ProfileID == req.ID {
 				oldConfigs[chat] = chat.Config
 				chat.Config.ProfileID, chat.Config.Model = "", ""
+				chat.Config.Protocol = protocolChat
 			}
 		}
 		a.state.Profiles = next

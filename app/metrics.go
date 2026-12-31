@@ -8,14 +8,16 @@ import "encoding/json"
 type Usage struct {
 	Prompt, Completion, Total                      int
 	Cached                                         *int
+	CacheCreation                                  *int
 	missingPrompt, missingCompletion, missingTotal bool
 }
 
 type usageWire struct {
-	Prompt     *int `json:"prompt_tokens,omitempty"`
-	Completion *int `json:"completion_tokens,omitempty"`
-	Total      *int `json:"total_tokens,omitempty"`
-	Cached     *int `json:"cached_tokens,omitempty"`
+	Prompt        *int `json:"prompt_tokens,omitempty"`
+	Completion    *int `json:"completion_tokens,omitempty"`
+	Total         *int `json:"total_tokens,omitempty"`
+	Cached        *int `json:"cached_tokens,omitempty"`
+	CacheCreation *int `json:"cache_creation_input_tokens,omitempty"`
 }
 
 func validCount(p *int) bool { return p != nil && *p >= 0 && *p <= 1_000_000_000 }
@@ -25,6 +27,7 @@ func (u *Usage) UnmarshalJSON(raw []byte) error {
 		Completion     *int            `json:"completion_tokens"`
 		Total          *int            `json:"total_tokens"`
 		Cached         json.RawMessage `json:"cached_tokens"`
+		CacheCreation  json.RawMessage `json:"cache_creation_input_tokens"`
 		PromptCacheHit json.RawMessage `json:"prompt_cache_hit_tokens"`
 		Details        json.RawMessage `json:"prompt_tokens_details"`
 	}
@@ -52,10 +55,16 @@ func (u *Usage) UnmarshalJSON(raw []byte) error {
 			break
 		}
 	}
+	var creation *int
+	if json.Unmarshal(w.CacheCreation, &creation) == nil && !u.missingPrompt && validCount(creation) && *creation <= u.Prompt {
+		if u.Cached == nil || *creation <= u.Prompt-*u.Cached {
+			u.CacheCreation = creation
+		}
+	}
 	return nil
 }
 func (u Usage) MarshalJSON() ([]byte, error) {
-	w := usageWire{Cached: u.Cached}
+	w := usageWire{Cached: u.Cached, CacheCreation: u.CacheCreation}
 	if !u.missingPrompt {
 		w.Prompt = &u.Prompt
 	}

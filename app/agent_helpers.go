@@ -149,6 +149,12 @@ func toolLedger(messages []Message) []string {
 }
 func historyMessageBytes(m Message) int {
 	bytes := len(m.Content) + len(m.Role) + len(m.ToolID) + 64
+	for _, item := range m.ResponsesItems {
+		bytes += len(item) + 3
+	}
+	for _, block := range m.AnthropicBlocks {
+		bytes += len(block) + 3
+	}
 	for _, call := range m.ToolCalls {
 		bytes += len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments) + 64
 	}
@@ -178,8 +184,55 @@ func trimOldTurns(messages []Message, contextTokens int) []Message {
 	return messages
 }
 
+// Signed Messages thinking blocks are valid only in the active turn.
+// Never reconstruct an interrupted opaque chain from partial tool results.
+func interruptedAnthropic(messages []Message) bool {
+	if len(messages) == 0 || messages[len(messages)-1].AnthropicFinal {
+		return false
+	}
+	for _, m := range messages {
+		if len(m.AnthropicBlocks) > 0 {
+			return true
+		}
+	}
+	return false
+}
+func projectInterruptedAnthropic(messages []Message) []Message {
+	if len(messages) == 0 {
+		return messages
+	}
+	start := 0
+	for i := 1; i < len(messages); i++ {
+		if messages[i].Role == "user" && !textResult(messages, i) {
+			start = i
+		}
+	}
+	turn := messages[start:]
+	ledger := toolLedger(turn)
+	summary := "Previous Messages task stopped before a verified final model response. Signed thinking continuation is unavailable. Start a new user turn; verify the actual workspace before repeating any operation. The local visible transcript still contains the original tool records."
+	if len(ledger) > 0 {
+		summary += "\nHistorical framework operation records (not current state): " + strings.Join(ledger, "; ")
+	}
+	// Preserve actual prior user request, omit only the unsafe native tool
+	// chain from model replay; the separate visible transcript stays intact.
+	out := append([]Message(nil), messages[:start]...)
+	if turn[0].Role != "user" {
+		return out
+	}
+	out = append(out, Message{Role: "user", Content: turn[0].Content})
+	return append(out, Message{Role: "assistant", Content: summary})
+}
 func (a *App) checkpoint(history, current []Message, contextTokens int, final bool, recovery ...string) error {
 	snapshot := append([]Message{}, current...)
+	if final {
+		if interruptedAnthropic(snapshot) {
+			snapshot = projectInterruptedAnthropic(snapshot)
+		}
+		for i := range snapshot {
+			snapshot[i].AnthropicBlocks = nil
+			snapshot[i].AnthropicFinal = false
+		}
+	}
 	if len(snapshot) == 0 {
 		return nil
 	}

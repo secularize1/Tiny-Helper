@@ -7,9 +7,37 @@ import (
 	"strings"
 )
 
-// Validate independently of endpoint construction so the saved connection and
-// its credential identity do not change when a complete operation URL is used.
+const (
+	protocolChat      = "chat_completions"
+	protocolResponses = "responses"
+	protocolAnthropic = "anthropic_messages"
+)
+
+func effectiveProtocol(raw string) string {
+	if raw == "" {
+		return protocolChat
+	}
+	return raw
+}
+func parseProtocol(raw string) (string, error) {
+	p := effectiveProtocol(raw)
+	switch p {
+	case protocolChat, protocolResponses, protocolAnthropic:
+		return p, nil
+	}
+	return "", errors.New("请选择支持的模型服务协议")
+}
+
+// Legacy callers use Chat Completions by default. A copied operation URL
+// is accepted only if it matches the explicitly selected protocol.
 func validateProviderBase(raw string) (string, *url.URL, error) {
+	return validateProviderBaseFor(raw, protocolChat)
+}
+func validateProviderBaseFor(raw, protocol string) (string, *url.URL, error) {
+	p, err := parseProtocol(protocol)
+	if err != nil {
+		return "", nil, err
+	}
 	base := strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(base, "#") {
@@ -22,28 +50,42 @@ func validateProviderBase(raw string) (string, *url.URL, error) {
 	}
 	path := u.EscapedPath()
 	switch {
-	case strings.HasSuffix(path, "/responses"):
-		return "", nil, errors.New("此连接目前仅支持 Chat Completions 协议，不支持 Responses API；请输入兼容 /chat/completions 的 Base URL")
-	case strings.HasSuffix(path, "/messages"):
-		return "", nil, errors.New("此连接目前仅支持 Chat Completions 协议，不支持原生 Messages API；请输入服务商提供的 OpenAI 兼容 Base URL")
+	case strings.HasSuffix(path, "/chat/completions") && p != protocolChat:
+		return "", nil, errors.New("所选协议不是 Chat Completions；请核对 API Base URL")
+	case strings.HasSuffix(path, "/responses") && p != protocolResponses:
+		return "", nil, errors.New("所选协议不支持 Responses API 操作地址；请选择 Responses 协议或输入正确 Base URL")
+	case strings.HasSuffix(path, "/messages") && p != protocolAnthropic:
+		return "", nil, errors.New("所选协议不支持原生 Messages API 操作地址；请选择 Anthropic Messages 协议或输入正确 Base URL")
 	case strings.HasSuffix(path, ":generateContent"), strings.HasSuffix(path, ":streamGenerateContent"):
-		return "", nil, errors.New("此连接目前仅支持 Chat Completions 协议，不支持原生 Gemini GenerateContent API；请输入 Gemini 的 OpenAI 兼容 Base URL")
+		return "", nil, errors.New("所选协议不支持原生 Gemini GenerateContent API；请使用 Gemini 的 OpenAI 兼容 Base URL")
 	}
 	return base, u, nil
 }
 
-// Accept a copied Chat Completions or models operation URL without duplicating
-// its terminal route. Match literal escaped paths: encoded separators or
-// intermediate path components may be meaningful proxy prefixes. Do not guess
-// /v1, follow redirects, probe alternative origins, or replay a POST.
 func providerEndpoint(raw, route string) (string, error) {
-	base, u, err := validateProviderBase(raw)
+	return providerEndpointFor(raw, route, protocolChat)
+}
+func providerEndpointFor(raw, route, protocol string) (string, error) {
+	p, err := parseProtocol(protocol)
 	if err != nil {
 		return "", err
 	}
-	for _, endpoint := range []string{"/chat/completions", "/models"} {
-		if strings.HasSuffix(u.EscapedPath(), endpoint) {
-			base = strings.TrimSuffix(base, endpoint)
+	base, u, err := validateProviderBaseFor(raw, p)
+	if err != nil {
+		return "", err
+	}
+	operation := "/chat/completions"
+	if p == protocolResponses {
+		operation = "/responses"
+	} else if p == protocolAnthropic {
+		operation = "/messages"
+	}
+	if route != "/models" && route != operation {
+		return "", errors.New("请求操作与已选择的协议不匹配")
+	}
+	for _, e := range []string{operation, "/models"} {
+		if strings.HasSuffix(u.EscapedPath(), e) {
+			base = strings.TrimSuffix(base, e)
 			break
 		}
 	}
