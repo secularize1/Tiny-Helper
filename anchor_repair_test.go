@@ -195,3 +195,76 @@ func TestExplicitFileNameDoesNotMatchSuffixOrOtherPath(t *testing.T) {
 		t.Fatal("path reference boundary incorrect")
 	}
 }
+
+func TestFailedBatchEditShowsOriginalRegionAndRecovers(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "scene.py")
+	// Big file simulates a generated program where repeated full reads can
+	// consume context. The first edit is staged, and the second is stale.
+	prefix := strings.Repeat("# unrelated source line\n", 800)
+	before := prefix + "project_version = 1\ndef build_environment():\n    sidewalk_width = 2.5\n    sidewalk_material = 'brick'\n"
+	_ = os.WriteFile(path, []byte(before), 0600)
+	_, err := applyEdits(before, ToolArgs{Edits: []EditChange{
+		{Old: "project_version = 1", New: "project_version = 2"},
+		{Old: "def build_environment():\n    sidewalk_width = 2.0\n    sidewalk_material = 'brick'", New: "widen"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "project_version = 1") || strings.Contains(err.Error(), "project_version = 2") || strings.Contains(err.Error(), "read the actual raw file") || !strings.Contains(err.Error(), "reread only if additional context is needed") {
+		t.Fatalf("failed batch must quote original, not staged file contents: %v", err)
+	}
+	calls := 0
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body map[string]json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch calls {
+		case 1:
+			contractTool(w, "bad", `{"op":"edit","path":"scene.py","edits":[{"old":"project_version = 1","new":"project_version = 2"},{"old":"def build_environment():\n    sidewalk_width = 2.0\n    sidewalk_material = 'brick'","new":"def build_environment():\n    sidewalk_width = 3.0\n    sidewalk_material = 'brick'"}]}`)
+		case 2:
+			if !strings.Contains(string(body["messages"]), "original file, lines 801") ||
+				!strings.Contains(string(body["messages"]), "sidewalk_width = 2.5") ||
+				!strings.Contains(string(body["messages"]), "no changes written") {
+				t.Error("failed-batch original excerpt missing")
+			}
+			actual, _ := os.ReadFile(path)
+			if string(actual) != before {
+				t.Error("rejected batch partially wrote file")
+			}
+			contractTool(w, "fixed", `{"op":"edit","path":"scene.py","edits":[{"old":"project_version = 1","new":"project_version = 2"},{"old":"def build_environment():\n    sidewalk_width = 2.5\n    sidewalk_material = 'brick'","new":"def build_environment():\n    sidewalk_width = 3.0\n    sidewalk_material = 'brick'"}]}`)
+		case 3:
+			sendSSE(w, `{"choices":[{"delta":{"content":"Updated."},"finish_reason":"stop"}]}`)
+		default:
+			t.Error("unexpected repeated read/retry")
+			w.WriteHeader(500)
+		}
+	}))
+	defer p.Close()
+	a := newApp()
+	c := testAgentConfig(p.URL, root, "native")
+	done := false
+	a.run(context.Background(), c, "Update project scene version and widen sidewalk in scene.py", func(e Event) {
+		done = done || e.Kind == "done"
+		if e.Kind == "incomplete" || e.Kind == "error" {
+			t.Error(e.Text)
+		}
+	})
+	expected := strings.Replace(strings.Replace(before, "version = 1", "version = 2", 1), "width = 2.5", "width = 3.0", 1)
+	got, _ := os.ReadFile(path)
+	if !done || calls != 3 || string(got) != expected {
+		t.Fatalf("recovery failed: calls=%d done=%v content matches=%v", calls, done, string(got) == expected)
+	}
+}
+
+func TestNearbyEditExcerptIsBoundedAndNeverGuessesConflictingRegion(t *testing.T) {
+	if got := nearbyEditExcerpt("unique context one\r\nstale number\r\nunique context two\r\n", "unique context one\nold number\nunique context two"); !strings.Contains(got, `stale number\r\n`) {
+		t.Fatalf("CRLF excerpt did not preserve raw line endings: %s", got)
+	}
+	if got := nearbyEditExcerpt("unique context one\nstale number\nextra unrelated line\nunique context two", "unique context one\nold number\nunique context two"); got != "" {
+		t.Fatal("conflicting offsets must not imply a location")
+	}
+	if got := nearbyEditExcerpt("same context line\nfirst\nsame context line\nsecond", "same context line\nold"); got != "" {
+		t.Fatal("nonunique line must not suggest target")
+	}
+	if got := nearbyEditExcerpt("unique context one\n"+strings.Repeat("x", 601)+"\n", "unique context one\nold"); got != "" {
+		t.Fatal("large excerpt not bounded")
+	}
+}

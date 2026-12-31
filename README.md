@@ -64,6 +64,8 @@ DeepSeek 深度任务细分（相同模型、同一授权兼容服务、种子 8
 
 统计来自实际服务报告的输入 + 输出 token；Tiny / OpenCode 分别 26 / 22 次请求。额外两轮 Python 修复任务严格核对首次真实报错、文件修改及再次执行成功，Tiny 2/2（未纳入上表，不与 OpenCode 做不等许可的比较）。0.7.3 与 OpenCode 在初次跨表统计中均产生了错误总额；0.7.4 按需增加无终端执行能力的精确算术工具后，两个种子均通过。基础测试中 OpenCode 的未通过项为缺少用户要求的最后一行换行。真实模型服务有采样与缓存差异，结果只是这批任务的观察，不能据此声称普遍领先。 公开对照脚本另用随机种子 825 在最终版本复测一次跨表统计：Tiny 得出正确总额 400（7,855 tokens），OpenCode 得出错误的 283（9,977 tokens）。
 
+**0.7.5 局部补丁恢复。** 当原子批量编辑中的多行旧文本不匹配、且唯一未变的完整行能够可靠定位一致的局部区域时，工具会返回有上限的原文件片段；不猜测替换、不应用失败的编辑、不绕过审批。固定 DeepSeek V4.1 Flash-1214、同一 800 行生成脚本与故意过期的两项补丁，在一次实测中旧版 6 次请求 / 12,915 tokens，最终修正版 4 次 / 8,203 tokens（−36.5%），两端最终文件逐字节一致。中间版本虽返回片段，但仍有冲突的“重新读取”提示，实测 6 次 / 13,203 tokens；因此仅加诊断并不必然节省 token。此为单个定点用例，缓存与采样存在差异，不是广泛吞吐或质量结论。回归入口：`go test -run 'TestFailedBatchEditShowsOriginalRegionAndRecovers|TestNearbyEditExcerptIsBoundedAndNeverGuessesConflictingRegion'`。
+
 ### 模型真实成果：Attention Lab
 
 ![通过 Tiny Helper 实际生成的交互式 Attention Lab](assets/attention-lab-demo.webp)
