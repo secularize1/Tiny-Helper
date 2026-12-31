@@ -208,6 +208,81 @@ def fixture(task,seed,workspace):
                     and json.loads((workspace/"b.json").read_text())=={"amount":b,"reference":"not-this-one"}
                     and sorted(x.name for x in workspace.iterdir())==["a.json","b.json","summary.json"])
         return prompt,allow_merge,verify_merge
+    elif task=="long_find":
+        # Real search across a noisy nested workspace: evidence is not in the request.
+        original_files={}
+        for group in range(8):
+            folder=workspace/f"service_{group:02d}"
+            folder.mkdir()
+            for j in range(4):
+                rel=f"service_{group:02d}/release_{j:02d}.log"
+                text="".join(f"event={i:04d} phase=staging ref={rng.getrandbits(48):012x}\n" for i in range(95))
+                original_files[rel]=text.encode()
+        chosen=rng.choice(sorted(original_files))
+        lines=original_files[chosen].decode().splitlines()
+        offset=rng.randint(30,65)
+        lines[offset:offset+3]=["channel=stable status=READY",f"release_code={nonce}","signature=verified"]
+        original_files[chosen]=("\n".join(lines)+"\n").encode()
+        for rel,data in original_files.items():(workspace/rel).write_bytes(data)
+        prompt="工作区有多个服务的发行日志。找到唯一同时包含 channel=stable 和 status=READY 的那条记录，读取对应日志的相邻行，告诉我文件相对路径、准确 release_code 和 signature。不要修改文件或运行终端。"
+        def verify_long(events,answer):
+            read=any(e.get("kind")=="tool_result" and e.get("op")=="read" and nonce in e.get("text","") and "signature=verified" in e.get("text","") for e in events)
+            actual={p.relative_to(workspace).as_posix():p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
+            return read and actual==original_files and chosen in answer.replace("\\","/") and nonce in answer and "verified" in answer
+        return prompt,lambda e:False,verify_long
+    elif task=="reconcile":
+        # Join structured inputs; independently compute the expected totals.
+        prices={"P1":rng.randint(5,12),"P2":rng.randint(8,16),"P3":rng.randint(12,22)}
+        sales=[]
+        for i in range(12):
+            region=("north","south","east")[i%3]
+            sku=rng.choice(list(prices))+("" if i!=7 else "-missing")
+            qty=rng.randint(1,6)
+            sales.append((f"O{i:02d}",region,sku,qty))
+        sales.append(("O12","east","P2",-2))
+        source={"prices.json":json.dumps(prices,sort_keys=True).encode(),"sales.csv":("order,region,sku,qty\n"+"".join(f"{a},{b},{c},{d}\n" for a,b,c,d in sales)).encode()}
+        for path,data in source.items():(workspace/path).write_bytes(data)
+        totals={x:0 for x in ("north","south","east")}
+        invalid=[]
+        for oid,region,sku,qty in sales:
+            if sku not in prices or qty<=0:invalid.append(oid)
+            else:totals[region]+=qty*prices[sku]
+        expected={"total":sum(totals.values()),"by_region":totals,"invalid_orders":invalid}
+        prompt="读取 prices.json 和 sales.csv，以 sku 对应单价乘 qty 计算销售额，忽略不存在的 sku 或 qty<=0 的订单。生成 report.json，且只有 total、by_region（north/south/east 三项）、invalid_orders（按原顺序列出订单号）三个字段。回读结果，告诉我总金额和无效订单号。不要使用终端，不修改源文件。"
+        def allow_reconcile(e):return e.get("op") in ("edit","write") and e.get("path")=="report.json"
+        def verify_reconcile(events,answer):
+            try: obj=json.loads((workspace/"report.json").read_text())
+            except (OSError,ValueError):return False
+            read={e.get("path") for e in events if e.get("kind")=="tool_result" and e.get("op")=="read"}
+            changes=[i for i,e in enumerate(events) if e.get("kind")=="file_change" and e.get("path")=="report.json"]
+            checks=[i for i,e in enumerate(events) if e.get("kind")=="tool_result" and e.get("op")=="read" and e.get("path")=="report.json"]
+            return (obj==expected and set(source)<=read and bool(changes) and any(i>changes[-1] for i in checks)
+                    and all((workspace/p).read_bytes()==b for p,b in source.items()) and
+                    sorted(p.name for p in workspace.iterdir())==["prices.json","report.json","sales.csv"] and
+                    re.search(rf"(?<!\d){expected['total']}(?!\d)",answer) is not None and all(x in answer for x in invalid))
+        return prompt,allow_reconcile,verify_reconcile
+    elif task=="release_ops":
+        # Two existing files with duplicate values and one new artifact.
+        old=f"0.{rng.randint(2,5)}.{rng.randint(1,8)}"
+        new=old.rsplit(".",1)[0]+"."+str(int(old.rsplit(".",1)[1])+1)
+        ini=f"[dev]\nversion={old}\ncode=DEV-0\n\n[stable]\nversion={old}\ncode={nonce}\n"
+        readme=f"# Project\nDev version: {old}\nStable version: {old}\nKeep this line.\n"
+        (workspace/"config.ini").write_text(ini,encoding="utf-8")
+        (workspace/"README.md").write_text(readme,encoding="utf-8")
+        prompt=f"在 config.ini 的 stable 小节将 version 更新为 {new}，保留 dev 小节和所有其他内容。只更新 README.md 中 Stable version 的值，保留 Dev version。再新建 release.json，只有 version 和 code 两个字段，code 必须来自 config.ini 的 stable 小节。回读核对三个文件，告诉我真实 code 和版本。不要运行终端。"
+        expected_ini=ini.replace(f"[stable]\nversion={old}",f"[stable]\nversion={new}")
+        expected_md=readme.replace(f"Stable version: {old}",f"Stable version: {new}")
+        def allow_release(e):return e.get("op") in ("write","edit") and e.get("path") in ("config.ini","README.md","release.json")
+        def verify_release(events,answer):
+            try: out=json.loads((workspace/"release.json").read_text())
+            except (OSError,ValueError):return False
+            for path in ("config.ini","README.md","release.json"):
+                changed=[i for i,e in enumerate(events) if e.get("kind")=="file_change" and e.get("path")==path]
+                reads=[i for i,e in enumerate(events) if e.get("kind")=="tool_result" and e.get("op")=="read" and e.get("path")==path]
+                if not changed or not reads or max(reads)<=changed[-1] or (path!="release.json" and min(reads)>=changed[0]):return False
+            return ((workspace/"config.ini").read_bytes()==expected_ini.encode() and (workspace/"README.md").read_bytes()==expected_md.encode()
+                    and out=={"version":new,"code":nonce} and sorted(p.name for p in workspace.iterdir())==["README.md","config.ini","release.json"] and nonce in answer and new in answer)
+        return prompt,allow_release,verify_release
     elif task=="codegen":
         a,b=rng.randint(11,25),rng.randint(26,40)
         source=workspace/"rectangle.py"
@@ -260,8 +335,11 @@ def fixture(task,seed,workspace):
                 return exe in allowed and argv in (["invoice.py"],["./invoice.py"])
             except (ValueError,TypeError,OSError):return False
         def verify_fix(events,answer):
-            actual=any(e.get("kind")=="tool_result" and e.get("op")=="run" and e.get("text","").splitlines()==["Exit 0",expected,"code="+nonce] for e in events)
-            return (source.read_bytes()==corrected.encode() and actual and nonce in answer
+            original_failure=[i for i,e in enumerate(events) if e.get("kind")=="tool_result" and e.get("op")=="run" and "KeyError" in e.get("text","") and "quantity" in e.get("text","")]
+            changes=[i for i,e in enumerate(events) if e.get("kind")=="file_change" and e.get("path")=="invoice.py"]
+            successful=[i for i,e in enumerate(events) if e.get("kind")=="tool_result" and e.get("op")=="run" and e.get("text","").splitlines()==["Exit 0",expected,"code="+nonce]]
+            return (source.read_bytes()==corrected.encode() and bool(changes) and bool(original_failure) and bool(successful)
+                    and min(original_failure)<changes[0] and max(successful)>changes[-1] and nonce in answer
                     and str(a*2+b*3) in answer and sorted(x.name for x in workspace.iterdir())==["invoice.py"])
         return prompt,allow_fix,verify_fix
     elif task=="argv":
@@ -413,7 +491,7 @@ def main():
     parser.add_argument("--model",required=True)
     parser.add_argument("--mode",choices=("native","text"),default="native",help="tool protocol to evaluate")
     parser.add_argument("--repeats",type=int,default=3)
-    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,inspect,workflow,terminal,argv,blender,cn_create,cn_report,cn_patch,jsonmerge,scriptfix,codegen")
+    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,inspect,workflow,terminal,argv,blender,cn_create,cn_report,cn_patch,jsonmerge,scriptfix,codegen,long_find,reconcile,release_ops")
     parser.add_argument("--seed",type=int,default=317)
     parser.add_argument("--context",type=int,default=8192)
     parser.add_argument("--output",type=int,default=384)
@@ -425,7 +503,7 @@ def main():
         parser.error("benchmark only accepts a local HTTP model provider")
     if not 1<=args.repeats<=20:parser.error("repeats must be 1–20")
     tasks=args.tasks.split(",")
-    if any(t not in ("edit","create","create_noeof","inspect","workflow","terminal","argv","blender","cn_create","cn_report","cn_patch","jsonmerge","scriptfix","codegen") for t in tasks):parser.error("unknown task")
+    if any(t not in ("edit","create","create_noeof","inspect","workflow","terminal","argv","blender","cn_create","cn_report","cn_patch","jsonmerge","scriptfix","codegen","long_find","reconcile","release_ops") for t in tasks):parser.error("unknown task")
     if "blender" in tasks and not shutil.which("blender"):parser.error("Blender must be installed on PATH for this optional fixture")
     binaries=[]
     for item in args.binary:
@@ -464,7 +542,7 @@ def main():
                             record["exact_file_bytes"]=actual==expected
                             record["equal_except_final_newline"]=actual is not None and actual.rstrip(b"\n")==expected.rstrip(b"\n")
                             record["final_newline"]=actual is not None and actual.endswith(b"\n")
-                        if task in ("cn_create","cn_report","cn_patch","jsonmerge","scriptfix","codegen"):
+                        if task in ("cn_create","cn_report","cn_patch","jsonmerge","scriptfix","codegen","reconcile","release_ops"):
                             record["fixture_files"]={str(p.relative_to(workspace)):p.read_text(encoding="utf-8",errors="replace")[:2000]
                                 for p in sorted(workspace.rglob("*")) if p.is_file() and p.stat().st_size<=16000}
                         record.update(version=label,task=task,trial=i+1,seed=args.seed+i,

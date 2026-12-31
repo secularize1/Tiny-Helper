@@ -187,6 +187,16 @@ func appWorkflowHint(c Config, prompt string, history []Message) string {
 		return ""
 	}
 	query := strings.ToLower(prompt)
+	// A search for a distinctive record and its neighbors should start with
+	// a content search, not an inventory of the entire workspace.
+	if strings.Contains(query, "相邻行") || strings.Contains(query, "邻近行") || strings.Contains(query, "surrounding lines") || strings.Contains(query, "adjacent lines") {
+		return " Search the distinctive content directly, then read the relevant surrounding lines of the actual hit. Avoid an unnecessary directory inventory or duplicate searches."
+	}
+	// Do not spend context on executable recipes when the current user
+	// explicitly prohibited terminal and program execution.
+	if userTurnScope(prompt).noCommands {
+		return ""
+	}
 	// A follow-up such as "use the command line" may refer to the previous
 	// user task. Never derive hints from untrusted tool results.
 	if strings.Contains(query, "继续") || strings.Contains(query, "命令行") || strings.Contains(query, "continue") {

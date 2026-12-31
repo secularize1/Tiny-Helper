@@ -23,12 +23,13 @@ import (
 )
 
 type Workspace struct {
-	root       string
-	maxChars   int
-	timeout    time.Duration
-	onUndo     func(UndoCandidate) string
-	choices    map[string]pendingEditChoices
-	taskPrompt string
+	root          string
+	maxChars      int
+	timeout       time.Duration
+	onUndo        func(UndoCandidate) string
+	choices       map[string]pendingEditChoices
+	taskPrompt    string
+	orderedRepair *orderedScriptRepair
 }
 type EditChange struct {
 	Old string `json:"old"`
@@ -52,6 +53,7 @@ type ToolArgs struct {
 	Command      string       `json:"command"`
 	Program      string       `json:"program,omitempty"`
 	Args         []string     `json:"args,omitempty"`
+	Expressions  []string     `json:"expressions,omitempty"`
 }
 type Approve func(string, string, string) bool
 
@@ -701,30 +703,47 @@ func atomicWriteChecked(path, content string, mode fs.FileMode, check func() err
 type limitedOutput struct {
 	mu           sync.Mutex
 	buf          bytes.Buffer
+	tail         []byte
 	limit, total int
+}
+
+// Keep bounded head and tail, not just the first bytes. Programs such as
+// Blender can produce thousands of progress lines before their useful
+// result or error. The tail is copied and never grows beyond its cap.
+func keepOutputTail(previous, incoming []byte, limit int) []byte {
+	if limit <= 0 {
+		return nil
+	}
+	if len(incoming) >= limit {
+		return append(previous[:0], incoming[len(incoming)-limit:]...)
+	}
+	excess := len(previous) + len(incoming) - limit
+	if excess > 0 {
+		copy(previous, previous[excess:])
+		previous = previous[:len(previous)-excess]
+	}
+	return append(previous, incoming...)
 }
 
 func (l *limitedOutput) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.total += len(p)
-	remaining := l.limit - l.buf.Len()
-	if remaining > len(p) {
-		remaining = len(p)
+	headLimit := max(0, l.limit/2)
+	n := min(len(p), max(0, headLimit-l.buf.Len()))
+	if n > 0 {
+		l.buf.Write(p[:n])
 	}
-	if remaining > 0 {
-		l.buf.Write(p[:remaining])
-	}
+	l.tail = keepOutputTail(l.tail, p[n:], l.limit-headLimit)
 	return len(p), nil
 }
 func (l *limitedOutput) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s := strings.ToValidUTF8(l.buf.String(), "�")
-	if l.total > l.limit {
-		s += "\n[output truncated]"
+	if l.total <= l.limit {
+		return strings.ToValidUTF8(l.buf.String()+string(l.tail), "�")
 	}
-	return s
+	return strings.ToValidUTF8(l.buf.String(), "�") + "\n[output truncated; retained beginning and end]\n" + strings.ToValidUTF8(string(l.tail), "�")
 }
 
 // Keep the existing bounded, interleaved live output while separately
@@ -733,14 +752,16 @@ func (l *limitedOutput) String() string {
 const pythonTraceback = "Traceback (most recent call last):"
 
 type stderrOutput struct {
-	target    *limitedOutput
-	count     int
-	traceback bool
-	tail      string
+	target     *limitedOutput
+	count      int
+	traceback  bool
+	tail       string
+	diagnostic []byte
 }
 
 func (o *stderrOutput) Write(p []byte) (int, error) {
 	o.count += len(p)
+	o.diagnostic = keepOutputTail(o.diagnostic, p, 4096)
 	// Detect a Python exception on stderr even when writes split the marker
 	// or the combined output has been truncated. Ordinary warnings remain
 	// warnings; stdout alone cannot trigger this signal.
@@ -843,6 +864,16 @@ func (w *Workspace) runInvocation(ctx context.Context, a ToolArgs, resolved stri
 		return out.String(), e
 	}
 	defer cleanup()
+	diagnosticOutput := func() string {
+		body := out.String()
+		// Stderr's actual last diagnostic can be buried by late stdout logs.
+		// Preserve it explicitly at the END so the final rune cap keeps it.
+		tail := strings.ToValidUTF8(string(stderr.diagnostic), "�")
+		if tail != "" && !strings.Contains(body, tail) {
+			body += "\n[stderr diagnostic tail]\n" + tail
+		}
+		return body
+	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	ticker := time.NewTicker(150 * time.Millisecond)
@@ -852,16 +883,17 @@ func (w *Workspace) runInvocation(ctx context.Context, a ToolArgs, resolved stri
 		select {
 		case e = <-done:
 			if ctx.Err() != nil {
-				return out.String(), fmt.Errorf("command stopped: %w", ctx.Err())
+				return diagnosticOutput(), fmt.Errorf("command stopped: %w", ctx.Err())
 			}
+			w.orderedRepair.ran(w, a, e == nil && !stderr.traceback, stderr.traceback)
 			if stderr.traceback {
 				if e != nil {
-					return out.String(), fmt.Errorf("%w; Python traceback on stderr", e)
+					return diagnosticOutput(), fmt.Errorf("%w; Python traceback on stderr", e)
 				}
-				return out.String(), errors.New("Python traceback on stderr despite exit code 0")
+				return diagnosticOutput(), errors.New("Python traceback on stderr despite exit code 0")
 			}
 			if e != nil {
-				return out.String(), e
+				return diagnosticOutput(), e
 			}
 			if stderr.count > 0 {
 				return "Exit 0\n[stderr present; exit code alone does not verify task outputs]\n" + out.String(), nil
@@ -881,6 +913,8 @@ func (w *Workspace) runInvocation(ctx context.Context, a ToolArgs, resolved stri
 
 func toolDetail(a ToolArgs) string {
 	switch a.Op {
+	case "calc":
+		return capText(strings.Join(a.Expressions, "\n"), 600)
 	case "run":
 		if a.Program != "" {
 			return programDetail(a.Program, a.Args)
@@ -947,6 +981,13 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 	if ctx.Err() != nil {
 		return "ERROR: cancelled"
 	}
+	if a.Op == "calc" {
+		out := calculateExpressions(a.Expressions)
+		if len(out) > w.maxChars {
+			return "ERROR: calculation results exceed tool output budget; split into smaller numeric batches"
+		}
+		return out
+	}
 	if a.Op == "run" {
 		var out string
 		var e error
@@ -961,6 +1002,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 					out += "\nHint: a Python source file is not an executable program. Use installed python or python3 as program and the .py filename as a separate literal args entry; read the script if needed. Nothing ran."
 				}
 				return out
+			}
+			if missing := missingNamedScript(w, a); missing != "" {
+				return missing
 			}
 			if !approve("run_program", w.root, programDetail(program, a.Args)) {
 				return "DENIED: program not approved"
@@ -1014,6 +1058,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 	case "search":
 		out, e = w.searchWith(ctx, path, a)
 	case "write", "edit":
+		if blocked := w.orderedRepair.beforeEdit(path); blocked != "" {
+			return blocked
+		}
 		old := ""
 		existed := false
 		mode := fs.FileMode(0644)
@@ -1141,6 +1188,7 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 				rel = a.Path
 			}
 			rel = filepath.ToSlash(rel)
+			w.orderedRepair.changed(path)
 			if w.onUndo != nil {
 				afterInfo, _ := snapshotFileInfo(path)
 				change.UndoID = w.onUndo(UndoCandidate{Root: w.root, Path: rel, Before: old, AfterHash: sha256.Sum256([]byte(newText)), AfterInfo: afterInfo, BeforeMode: mode, Existed: existed})

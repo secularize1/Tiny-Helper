@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -84,4 +85,47 @@ func readScriptContext(ctx context.Context, w *Workspace, path string, emit func
 		return ""
 	}
 	return runtimeContextPrefix + fmt.Sprintf("Path (data): %q\nActual source excerpt:\n%s", path, capText(out, 1800))
+}
+
+// An obvious, user-named script that is to be created or repaired should
+// exist before invoking Python/Blender. Reject a missing file before the
+// approval dialog: this is a correctable prerequisite, not a user denial.
+// No command is run, no outside path inspected, and the normal approval
+// still applies after the script has been created.
+func missingNamedScript(w *Workspace, a ToolArgs) string {
+	if !scriptFixInScope(w.taskPrompt) || a.Program == "" {
+		return ""
+	}
+	script := namedPythonScript(w.taskPrompt)
+	if script == "" {
+		return ""
+	}
+	program := filepath.Base(strings.ReplaceAll(a.Program, "\\", "/"))
+	program = strings.TrimSuffix(strings.ToLower(program), ".exe")
+	candidate := ""
+	if pythonInterpreter.MatchString(program) {
+		for _, arg := range a.Args {
+			if arg == "-c" || arg == "-m" {
+				return ""
+			}
+			if strings.HasSuffix(strings.ToLower(arg), ".py") {
+				candidate = arg
+				break
+			}
+		}
+	} else if program == "blender" {
+		for i := 0; i+1 < len(a.Args); i++ {
+			if a.Args[i] == "--python" {
+				candidate = a.Args[i+1]
+				break
+			}
+		}
+	}
+	if candidate == "" || mutationKey(candidate) != mutationKey(script) {
+		return ""
+	}
+	if _, err := w.resolve(script, false); os.IsNotExist(err) {
+		return fmt.Sprintf("ERROR: named script %q has not been created in the workspace. Nothing ran and no approval was requested. Write the requested script first, then submit the literal program invocation for normal approval.", script)
+	}
+	return ""
 }

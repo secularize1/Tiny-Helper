@@ -17,6 +17,8 @@ import (
 func decodeWorkspaceArgs(raw []byte) (ToolArgs, error) { return decodeToolArgs(raw, "") }
 func decodeNativeCall(call Call) (ToolArgs, error) {
 	switch call.Function.Name {
+	case "calculate":
+		return decodeToolArgs([]byte(call.Function.Arguments), "calc")
 	case "workspace":
 		return decodeWorkspaceArgs([]byte(call.Function.Arguments))
 	case "edit_file":
@@ -86,6 +88,26 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 	}
 	pairOK := func(m map[string]json.RawMessage, old string) bool {
 		return hasString(m, "old") && old != "" && hasString(m, "new")
+	}
+	if _, present := fields["expressions"]; present && a.Op != "calc" {
+		return a, errors.New("expressions are for calculate only")
+	}
+	if a.Op == "calc" {
+		for key := range fields {
+			if key != "op" && key != "expressions" {
+				return a, errors.New("calculate accepts only numeric expressions")
+			}
+		}
+		var expressions []json.RawMessage
+		if json.Unmarshal(fields["expressions"], &expressions) != nil || len(expressions) < 1 || len(expressions) > 16 || len(expressions) != len(a.Expressions) {
+			return a, errors.New("calculate needs 1–16 expressions")
+		}
+		for _, expr := range expressions {
+			if len(expr) == 0 || expr[0] != '"' {
+				return a, errors.New("each expression must be a string")
+			}
+		}
+		return a, nil
 	}
 	_, programPresent := fields["program"]
 	_, argsPresent := fields["args"]
@@ -328,6 +350,7 @@ type workflowEvidence struct {
 	failedInvocation       string
 	changedAfterException  bool
 	unchangedRetries       int
+	unchangedEdits         int
 }
 
 const unchangedScriptFailure = "ERROR: unchanged command after Python traceback on stderr; correct the script before requesting another execution."
@@ -388,9 +411,16 @@ func (w *workflowEvidence) record(a ToolArgs, result string, invalid ...bool) {
 		w.missing = ""
 		w.misses = 0
 	}
-	if (a.Op == "write" || a.Op == "edit") && strings.HasPrefix(result, "OK:") && strings.Contains(result, " updated (") {
-		w.changedAfterException = true
-		w.unchangedRetries = 0
+	if (a.Op == "write" || a.Op == "edit") && strings.HasPrefix(result, "OK:") {
+		if strings.Contains(result, " updated (") {
+			w.changedAfterException = true
+			w.unchangedRetries = 0
+			w.unchangedEdits = 0
+		} else if w.scriptException && !w.changedAfterException && strings.Contains(result, " unchanged (") {
+			// A no-op edit is not a script repair. Bound repeated attempts
+			// rather than allowing a model to spend the entire step budget.
+			w.unchangedEdits++
+		}
 	}
 	if a.Op == "run" {
 		w.commandFailed = !strings.HasPrefix(result, "Exit 0")
@@ -403,12 +433,16 @@ func (w *workflowEvidence) record(a ToolArgs, result string, invalid ...bool) {
 		w.failedInvocation = toolDetail(a)
 		w.changedAfterException = false
 		w.unchangedRetries = 0
+		w.unchangedEdits = 0
 	}
 }
 func (w workflowEvidence) stuck() bool {
-	return w.misses >= 3 || w.unchangedRetries >= 2 || w.repeatedFailure
+	return w.misses >= 3 || w.unchangedRetries >= 2 || w.unchangedEdits >= 3 || w.repeatedFailure
 }
 func (w workflowEvidence) stuckSummary() string {
+	if w.unchangedEdits >= 3 {
+		return "脚本异常后连续三次请求的文件修改均无实际变化，已暂停；请依据真实错误修正。"
+	}
 	if w.unchangedRetries >= 2 {
 		return "脚本异常后连续请求未修改的相同命令，已暂停重复执行；请先修正脚本。"
 	}
