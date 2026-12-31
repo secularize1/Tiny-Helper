@@ -72,8 +72,9 @@ func (u Usage) MarshalJSON() ([]byte, error) {
 // is computed from reported completion tokens / network request wall time;
 // it includes queue/prefill/transport, not pure server decode throughput.
 type RequestMetrics struct {
-	Context   int    `json:"context,omitempty"`
-	Output    int    `json:"output,omitempty"`
-	ElapsedMS int64  `json:"elapsed_ms,omitempty"`
-	FirstMS   *int64 `json:"first_ms,omitempty"`
+	Context          int    `json:"context,omitempty"`
+	Output           int    `json:"output,omitempty"`
+	ConfiguredOutput int    `json:"configuredOutput,omitempty"`
+	ElapsedMS        int64  `json:"elapsed_ms,omitempty"`
+	FirstMS          *int64 `json:"first_ms,omitempty"`
 }
