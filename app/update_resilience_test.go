@@ -371,8 +371,12 @@ func TestUpdaterActualCheckApplyCacheAndVerifiedNativeHandoff(t *testing.T) {
 	_ = os.WriteFile(target, old, 0600)
 	launched := make(chan updatePlan, 1)
 	a, s := updateLocalApp(t, up, target, func(p updatePlan) error {
-		if p.Expected != u.SHA256 || p.Version != u.Latest || p.Target != target {
-			t.Error("wrong native plan")
+		// EvalSymlinks may expand Windows 8.3 aliases or canonicalize case.
+		// Require the actual same target file, not a platform-specific path spelling.
+		wantTarget, wantErr := os.Stat(target)
+		gotTarget, gotErr := os.Stat(p.Target)
+		if p.Expected != u.SHA256 || p.Version != u.Latest || wantErr != nil || gotErr != nil || !os.SameFile(wantTarget, gotTarget) {
+			t.Errorf("wrong native plan: expected target %q; actual target %q, stat errors %v / %v", target, p.Target, wantErr, gotErr)
 		}
 		if got, _ := os.ReadFile(target); !bytes.Equal(got, old) {
 			t.Error("old binary was modified prior to native handoff")
