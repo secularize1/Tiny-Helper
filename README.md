@@ -6,6 +6,8 @@
 
 [![Windows build](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml/badge.svg)](https://github.com/secularize1/Tiny-Helper/actions/workflows/windows.yml)
 
+[工程案例](#真实工程案例) ｜ [实测对比](#实测用更少的-token-完成真实工作) ｜ [下载与启动](#下载与启动)
+
 ## 下载与启动
 
 **[⬇ 下载最新版 Windows 安装程序 · TinyHelper-Setup.exe](https://github.com/secularize1/Tiny-Helper/releases/latest/download/TinyHelper-Setup.exe)**
@@ -66,19 +68,56 @@ DeepSeek 深度任务细分（相同模型、同一授权兼容服务、种子 8
 
 **0.7.5 局部补丁恢复。** 当原子批量编辑中的多行旧文本不匹配、且唯一未变的完整行能够可靠定位一致的局部区域时，工具会返回有上限的原文件片段；不猜测替换、不应用失败的编辑、不绕过审批。固定 DeepSeek V4.1 Flash-1214、同一 800 行生成脚本与故意过期的两项补丁，在一次实测中旧版 6 次请求 / 12,915 tokens，最终修正版 4 次 / 8,203 tokens（−36.5%），两端最终文件逐字节一致。此为单个定点用例，缓存与采样存在差异，不是广泛吞吐或质量结论。回归入口：`go test -run 'TestFailedBatchEditShowsOriginalRegionAndRecovers|TestNearbyEditExcerptIsBoundedAndNeverGuessesConflictingRegion'`。
 
-### 模型真实成果：Attention Lab
+## 真实工程案例
+
+从交互式网页、程序化 3D 建模，到跨阶段的大型场景重建。三个案例使用 DeepSeek V4.1 Flash-1214，经 Tiny Helper 调用真实文件和程序工具，成品均经过独立检查。下表按各案例记录的服务端用量计费估算（人民币）：未缓存输入 ¥2/百万、缓存输入 ¥0.04/百万、输出 ¥8/百万；不含本地计算、渲染或未报告的请求，不代表实际账单。
+
+| 工程 | 交付成果 | 已报告总 token | 估算模型费用 |
+| --- | --- | ---: | ---: |
+| [01 · Attention Lab](#project-01) | 可离线交互教学网页 | 109,836 | ¥0.12 |
+| [02 · AI Accelerator](#project-02) | 可编辑 Blender 芯片场景 | 318,482 | ¥0.14–0.53¹ |
+| [03 · 清华老校园](#project-03) | 多建筑、景观与道路的 Blender 场景 | 2,784,234 | ¥3.53 |
+| **三个案例合计** | 不含其他实验及渲染成本 | **3,212,552** | **¥3.78–4.17** |
+
+¹ 工程 02 仅有累计总量及缓存输入的完整汇总；未缓存输入和输出的拆分不可核实，因此列出按上述单价计算的费用上下界，而非精确费用。
+
+<a name="project-01"></a>
+
+### 工程 01 · Attention Lab
 
 ![通过 Tiny Helper 实际生成的交互式 Attention Lab](assets/attention-lab-demo.webp)
 
 [下载独立 HTML 示例](examples/attention-lab.html)（下载后用浏览器打开，不联网）。DeepSeek V4.1 Flash-1214 通过 Tiny Helper 实际写入、检查与修订，无人工补写页面代码。文件 24,698 字节，8 次模型请求、12 次工具调用，约 40 秒；实测输入 100,188、输出 9,648，合计 **109,836 tokens**，输入缓存命中 82,688（82.5%）。独立浏览器测试核对了 softmax 数值、因果掩码、加权输出、默认 384 MiB KV Cache、参数联动和 390px 移动端布局；无外部请求、无页面异常。大文件的激进主动压缩试验发生重复审阅及未完整结束，未纳入正式版。不能仅以压缩后的单次请求长度衡量工作效率。
 
-### 模型真实成果：AI Accelerator
+<a name="project-02"></a>
+
+### 工程 02 · AI Accelerator
 
 ![DeepSeek 通过 Tiny Helper 调用 Blender 实际生成的芯片概念渲染](assets/accelerator-demo.webp)
 
 [实际使用的 bpy 场景脚本](examples/accelerator_scene.py)（原测试隔离工作区为 `/work`，复现时按实际路径调整输出）。DeepSeek 生成程序化几何、材质、布光和相机，并通过 Tiny Helper 的真实程序调用完成 1100×900 Cycles CPU PNG。独立以禁用自动执行的 Blender 重新打开 `.blend`，验证 **414 个对象、312 个网格、中央 CORE、四个 Memory chiplet、4 盏灯、正交相机及渲染尺寸**。效果图不是图像生成模型生成、不是实体电路工程设计。最后一次修复与真实渲染 68,357 tokens，包含前置失败及恢复的所有尝试共有 38 次请求，其中 37 次报告用量，合计 318,482 tokens（253,440 缓存输入）。Agent 因额外验证调用被拒后仍尝试而最终显示未完成；实际场景与 PNG 已独立通过验收，**不将这次记录算作严格任务通过**。此过程发现并修复了缺失脚本过早审批、长日志掩盖 stderr 错误、重复无变化修复浪费轮次等问题。
 
 独立验收入口：`node benchmarks/verify_attention.js examples/attention-lab.html`（需 Playwright 与 Chromium，可设置 `CHROME_PATH`）；`blender --background --disable-autoexec /path/to/chip.blend --python-exit-code 1 --python benchmarks/verify_chip.py`（只读核验对象和相机，不运行生成的脚本）。
+
+<a name="project-03"></a>
+
+### 工程 03 · 清华老校园实景重建
+
+![清华二校门 · 实际 Blender GPU 渲染](assets/campus-gate.webp)
+
+| 第二教室楼 · 建筑细节 | 日晷、大草坪与大礼堂 |
+| :---: | :---: |
+| [![第二教室楼](assets/campus-erjiao.webp)](assets/campus-erjiao.webp) | [![日晷与大礼堂](assets/campus-lawn.webp)](assets/campus-lawn.webp) |
+
+![校园主轴工程鸟瞰 · 背景建筑为简模](assets/campus-overview.webp)
+
+从二校门单体出发，逐步扩展至一教、二教、日晷、大草坪、大礼堂及周边道路和绿化。以公开实景照片及 OpenStreetMap 地理数据为参考，通过 Tiny Helper 的真实网络检索、脚本编写、Blender 命令行执行和文件修订构建场景；复杂阶段经过独立审查、人工反馈和几何/景观修正。图片为用户在本地 GPU 渲染的实际三维场景，并非生成式图片；不是一次提示词独立完成，也不是测绘级全校园复刻。
+
+- **细节与规模：** 保留可编辑的拱券、砖墙、窗框、栏杆、铺装、路缘、树木和街道设施；以实例化的 101,051 丛草覆盖草坪（约 323 万片三维草叶），最终自包含 Blender 工程约 37 MiB。
+- **长程执行：** 从真实资料检索、空间布局和材质建模到多阶段修改、故障恢复及渲染验收，持续维护同一场景而非每轮重新生成。
+- **用量与成本：** 二校门单体测试 33 次报告、256,362 tokens，约 ¥0.68；随后校园扩展及相关恢复/回归累计 191 次用量报告，输入 2,341,579（其中缓存命中 1,695,744，72.4%）、输出 186,293，共 2,527,872 tokens，约 ¥2.85。两个独立测试阶段合计 **2,784,234 tokens，约 ¥3.53**。后续独立精修未追加模型调用费用；此统计不是单轮请求或纯模型自主完成的成本。
+
+地理参考：[© OpenStreetMap contributors · ODbL](https://www.openstreetmap.org/copyright)。实景照片参考包括 [Soramimi（二教，CC BY-SA 4.0）](https://commons.wikimedia.org/wiki/File:No.2_Teaching_Building_of_Tsinghua_University.JPG)、[HoweyYuan（二教，CC BY-SA 4.0）](https://commons.wikimedia.org/wiki/File:No.2_Teaching_Building_of_Tsinghua_University_(20240707113615).jpg) 及清华大学公开校园资料。二教标牌纹理由 HoweyYuan 的上述照片裁切、透视校正而成，含该纹理的渲染图 `campus-erjiao.webp` 采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。二校门匾额、日晷文字纹理分别取自清華匿名學生的 [二校門雪景](https://commons.wikimedia.org/wiki/File:二校門雪景.jpg) 和 [2019年清華大禮堂1](https://commons.wikimedia.org/wiki/File:2019年清華大禮堂1.jpg)（CC0，提取墨迹）。大礼堂外观还参考 [Soramimi 的实拍](https://commons.wikimedia.org/wiki/File:Grand_hall_of_Tsinghua_University.JPG)（CC BY-SA 4.0）。
 
 ## 权限与数据
 
@@ -126,7 +165,7 @@ cd Tiny-Helper
 - `build.ps1`、`.github/workflows/windows.yml`：本地构建和自动打包；`*_test.go` 与 `browser-test.js` 用于回归测试。
 - `assets/tinyhelper.ico`：Windows 应用及安装器图标；`assets/github-cover.webp` 仅供 README 展示。界面两种主题的蜂鸟 WebP 内嵌于 `index.html`，不发起网络请求。更改图标或 DPI manifest 后，可用固定版本资源工具重建：`go install github.com/akavel/rsrc@v0.10.2`，然后 `rsrc -manifest TinyHelper.exe.manifest -ico assets/tinyhelper.ico -arch amd64 -o rsrc_windows_amd64.syso`（保留 manifest ID 1 与图标 ID 2）。
 - `benchmarks/tiny_eval.py`、`benchmarks/compare_opencode.py`：真实模型任务评估与隔离的传统框架对照，不随应用打包。
-- `examples/attention-lab.html` 与 `examples/accelerator_scene.py`：上述真实模型生成的演示源文件，不随应用打包；`benchmarks/verify_attention.js`、`benchmarks/verify_chip.py` 为独立验收入口。
+- `examples/attention-lab.html` 与 `examples/accelerator_scene.py`：上述真实模型生成的演示源文件，不随应用打包；`benchmarks/verify_attention.js`、`benchmarks/verify_chip.py` 为独立验收入口。`assets/campus-*.webp` 为工程 03 的实际 GPU 渲染展示图，不随应用打包。
 
 ### Benchmark
 
