@@ -210,7 +210,7 @@ func (a *App) undoAPI(w http.ResponseWriter, r *http.Request) {
 	chat.Events = append(chat.Events, Event{Kind: "file_undo", Path: label, Text: diff, Change: &change, ID: entry.ID})
 	chat.Updated = time.Now().UnixMilli()
 	if a.project == ws.root {
-		a.history = trimOldTurns(append(a.history, Message{Role: "user", Content: fmt.Sprintf("[本地用户操作] 已撤销 %q 的最近文件修改；继续任务前重新读取，不要自动重做。", label)}, Message{Role: "assistant", Content: "已记录本地撤销。"}))
+		a.history = trimOldTurns(append(a.history, Message{Role: "user", Content: fmt.Sprintf("[本地用户操作] 已撤销 %q 的最近文件修改；继续任务前重新读取，不要自动重做。", label)}, Message{Role: "assistant", Content: "已记录本地撤销。"}), chat.Config.Context)
 		a.syncChatLocked()
 	}
 	warning := ""

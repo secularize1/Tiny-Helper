@@ -5,7 +5,7 @@ const http=require('http'),fs=require('fs'),path=require('path'),os=require('os'
  let calls=0,modelCalls=0;
  const provider=http.createServer((req,res)=>{
   if(req.headers.authorization!=='Bearer browser-fixture'){res.writeHead(401);return res.end('{"error":{"message":"Wrong key","code":"invalid_api_key"}}')}
-  if(req.url==='/v1/models'){modelCalls++;res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({data:[{id:'fixture-model-a',context_length:16384,max_output_tokens:4096},{id:'fixture-model-b',context_length:16384,max_output_tokens:4096}]}))}
+  if(req.url==='/v1/models'){modelCalls++;res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({data:[{id:'fixture-model-a',context_length:16384,max_output_tokens:4096},{id:'fixture-model-b',context_length:16384,max_output_tokens:4096},{id:'fixture-large',context_window:1048576,max_output_tokens:393216}]}))}
   let chunks=[];req.on('data',d=>chunks.push(d));req.on('end',()=>{
    const body=JSON.parse(Buffer.concat(chunks));calls++;if(body.reasoning_effort!=='high')throw Error('reasoning strength not forwarded');
    res.setHeader('Content-Type','text/event-stream');
@@ -87,6 +87,14 @@ const http=require('http'),fs=require('fs'),path=require('path'),os=require('os'
   await page.screenshot({path:path.join(os.tmpdir(),'tiny064-model-parameters.png'),animations:'disabled'});
   await page.locator('#tabAgent').click();if(await page.locator('#context').isVisible()||!await page.locator('#steps').isVisible()||await page.locator('#browseFolder').isVisible())throw Error('Agent settings contain unrelated workspace/model controls');
   await page.locator('#doneSettings').click();await page.locator('#settings').waitFor({state:'hidden'});
+  // Large model discovery accepts context_window but never increases output automatically.
+  await page.locator('#model').selectOption('fixture-large');await page.locator('#settingsButton').click();await page.locator('#tabModel').click();
+  if(await page.locator('#context').inputValue()!=='1048576'||await page.locator('#output').inputValue()!=='4096')throw Error('large advertised window or manual output preservation failed');
+  await page.locator('#output').fill('131072');await page.locator('#output').press('Tab');if(await page.locator('#output').inputValue()!=='131072')throw Error('128K output silently clamped');
+  await page.locator('#context').fill('524288');await page.locator('#context').press('Tab');await page.locator('#doneSettings').click();await page.locator('#settings').waitFor({state:'hidden'});
+  await page.reload();await page.locator('#model option[value="fixture-large"]').waitFor({state:'attached'});
+  if(await page.locator('#model').inputValue()!=='fixture-large'||await page.locator('#context').inputValue()!=='524288'||await page.locator('#output').inputValue()!=='131072')throw Error('explicit large settings lost on reload');
+  await page.locator('#model').selectOption('fixture-model-a');if(await page.locator('#context').inputValue()!=='16384'||await page.locator('#output').inputValue()!=='4096')throw Error('smaller model capabilities ignored');
   const originalRow=await page.locator('.chat-row .select-chat').first().elementHandle();await page.locator('#model').selectOption('fixture-model-b');await page.waitForTimeout(400);if(!await originalRow.evaluate(n=>n.isConnected))throw Error('history click target replaced during config save');await page.locator('#model').selectOption('fixture-model-a');
   // A workspace path is a draft until explicitly applied; the folder chooser
   // is mocked on this Linux runner, the validation/save is the real local API.

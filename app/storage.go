@@ -159,6 +159,8 @@ func (a *App) loadChatLocked(id string) {
 		return
 	}
 	a.state.Active = id
+	a.streamText.Reset()
+	a.streamChat, a.streamKind = "", ""
 	a.history = append([]Message(nil), c.History...)
 	a.project = c.Project
 	a.provider = c.Provider
@@ -178,12 +180,20 @@ func (a *App) saveLocked() error {
 	if a.storePath == "" {
 		return nil
 	}
-	b, e := json.Marshal(a.state)
-	if e != nil {
-		return e
-	}
-	if e = atomicWrite(a.storePath, string(b), 0600); e == nil {
+	var bytesWritten int64
+	e := atomicWriteWith(a.storePath, 0600, nil, func(f *os.File) error {
+		if err := json.NewEncoder(f).Encode(a.state); err != nil {
+			return err
+		}
+		info, err := f.Stat()
+		if err == nil {
+			bytesWritten = info.Size()
+		}
+		return err
+	})
+	if e == nil {
 		a.lastSave = time.Now()
+		a.lastSaveSize = bytesWritten
 	}
 	return e
 }
@@ -197,15 +207,21 @@ func (a *App) publicLocked() PublicState {
 	}
 	sort.SliceStable(p.Chats, func(i, j int) bool { return p.Chats[i].Updated > p.Chats[j].Updated })
 	if c := a.activeLocked(); c != nil {
-		p.Config = safeConfig(c.Config)
+		p.Config = safeConfig(normalizeConfig(c.Config))
+		if profile := a.profileLocked(p.Config.ProfileID); profile != nil {
+			if bounded, err := applyModelCaps(p.Config, profile.Models); err == nil {
+				p.Config = bounded
+			}
+		}
 		p.Events = append(p.Events, c.Events...)
 		p.UndoIDs = a.undoIDsLocked(c)
 	}
 	return p
 }
-func (a *App) resolveConfig(c Config) (Config, error) {
+func (a *App) resolveConfig(c Config, enforceCaps bool) (Config, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	var models []ModelInfo
 	if c.ProfileID != "" {
 		p := a.profileLocked(c.ProfileID)
 		if p == nil {
@@ -213,19 +229,25 @@ func (a *App) resolveConfig(c Config) (Config, error) {
 		}
 		c.BaseURL = p.BaseURL
 		c.APIKey = a.vault[p.ID]
+		models = p.Models
 	}
-	return cleanConfig(c)
+	c, err := cleanConfig(c)
+	if err == nil && enforceCaps {
+		c, err = applyModelCaps(c, models)
+	}
+	return c, err
 }
 func (a *App) resolveSettingsConfig(c Config) (Config, error) {
 	if c.ProfileID == "" && strings.TrimSpace(c.BaseURL) == "" {
 		c.Model = ""
 		return normalizeConfig(c), nil
 	}
-	return a.resolveConfig(c)
+	return a.resolveConfig(c, true)
 }
 func (a *App) record(e Event) {
-	// Live streaming text stays in memory and is checkpointed at most twice
-	// per second; every tool/turn boundary is immediately persisted.
+	// Live streaming text stays in memory. Small histories are checkpointed
+	// at most twice per second; large history snapshots are less frequent.
+	// Every tool/turn boundary is still immediately persisted.
 	if e.Kind == "status" || e.Kind == "tool_progress" {
 		return
 	}
@@ -239,18 +261,46 @@ func (a *App) record(e Event) {
 	if c == nil {
 		return
 	}
-	if (e.Kind == "text" || e.Kind == "reasoning") && len(c.Events) > 0 && c.Events[len(c.Events)-1].Kind == e.Kind {
-		c.Events[len(c.Events)-1].Text += e.Text
+	stream := e.Kind == "text" || e.Kind == "reasoning"
+	if stream {
+		i := len(c.Events) - 1
+		if i >= 0 && c.Events[i].Kind == e.Kind {
+			// Builder.String is a read-only prefix; appending does not rewrite
+			// previously emitted bytes. Avoid quadratic per-token concatenation.
+			if a.streamChat != c.ID || a.streamIndex != i || a.streamKind != e.Kind {
+				a.streamText.Reset()
+				a.streamText.WriteString(c.Events[i].Text)
+			}
+			a.streamText.WriteString(e.Text)
+			c.Events[i].Text = a.streamText.String()
+		} else {
+			a.streamText.Reset()
+			a.streamText.WriteString(e.Text)
+			e.Text = a.streamText.String()
+			c.Events = append(c.Events, e)
+			i++
+		}
+		a.streamChat, a.streamIndex, a.streamKind = c.ID, i, e.Kind
 	} else {
+		a.streamText.Reset()
+		a.streamChat, a.streamKind = "", ""
 		c.Events = append(c.Events, e)
 	}
 	c.Updated = time.Now().UnixMilli()
-	if (e.Kind != "text" && e.Kind != "reasoning") || time.Since(a.lastSave) > 500*time.Millisecond {
+	interval := 500 * time.Millisecond
+	if a.lastSaveSize >= 8<<20 {
+		interval = 2 * time.Second
+	}
+	if a.lastSaveSize >= 32<<20 {
+		interval = 5 * time.Second
+	}
+	if !stream || time.Since(a.lastSave) > interval {
 		if err := a.saveLocked(); err != nil {
 			a.storageError = err.Error()
 		}
 	}
 }
+
 func (a *App) stateAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

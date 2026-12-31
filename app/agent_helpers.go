@@ -77,6 +77,11 @@ func parseTextTool(text string) (ToolArgs, bool, error) {
 		return ToolArgs{}, false, nil
 	}
 	raw := strings.TrimSpace(s[4:])
+	// Text compatibility mode must not gain a larger mutation envelope
+	// merely because ordinary prose can now use a wider output budget.
+	if len(text) > 1<<20 {
+		return ToolArgs{}, true, errors.New("工具参数过长")
+	}
 	a, e := decodeWorkspaceArgs([]byte(raw))
 	return a, true, e
 }
@@ -136,19 +141,38 @@ func toolLedger(messages []Message) []string {
 	}
 	return ledger
 }
-func trimOldTurns(messages []Message) []Message {
-	// Keep the most recent complete turns. Never discard the entire latest
-	// task merely because a long agent run reached 240 message entries.
-	for len(messages) > 240 {
+func historyMessageBytes(m Message) int {
+	bytes := len(m.Content) + len(m.Role) + len(m.ToolID) + 64
+	for _, call := range m.ToolCalls {
+		bytes += len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments) + 64
+	}
+	return bytes
+}
+
+func trimOldTurns(messages []Message, contextTokens int) []Message {
+	// Preserve the latest complete task. For a larger configured context,
+	// keep more short complete turns, but bound old replay history by bytes.
+	// The display transcript is separate and is never deleted by this trim.
+	limit := max(240, 240*min(contextTokens, maxContextTokens)/262144)
+	budget := max(8<<20, 12*min(contextTokens, maxContextTokens))
+	total := 0
+	for _, m := range messages {
+		total += historyMessageBytes(m)
+	}
+	for len(messages) > limit || total > budget {
 		next := nextTurn(messages, 0)
 		if next >= len(messages) {
 			break
+		}
+		for _, m := range messages[:next] {
+			total -= historyMessageBytes(m)
 		}
 		messages = messages[next:]
 	}
 	return messages
 }
-func (a *App) checkpoint(history, current []Message, final bool, recovery ...string) error {
+
+func (a *App) checkpoint(history, current []Message, contextTokens int, final bool, recovery ...string) error {
 	snapshot := append([]Message{}, current...)
 	if len(snapshot) == 0 {
 		return nil
@@ -159,7 +183,7 @@ func (a *App) checkpoint(history, current []Message, final bool, recovery ...str
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.history = trimOldTurns(append(append([]Message{}, history...), snapshot...))
+	a.history = trimOldTurns(append(append([]Message{}, history...), snapshot...), contextTokens)
 	a.syncChatLocked()
 	if chat := a.activeLocked(); chat != nil {
 		chat.InFlight = !final

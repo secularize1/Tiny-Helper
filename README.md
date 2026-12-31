@@ -18,8 +18,9 @@
 | 轻量 | 高效 | 通用 |
 | :--- | :--- | :--- |
 | 约 **9 MB** 单文件 EXE | 默认 Agent 预设约 **720 tokens**（估算） | OpenAI-compatible API，模型自由选 |
-| 无插件、无需 Node.js/Python 启动 | 按需读取、精简工具、复用上下文 | 默认 8K，可扩至 262K 上下文 |
+| 无插件、无需 Node.js/Python 启动 | 按需读取、精简工具、复用上下文 | 默认 8K，可选 1,048,576 上下文 / 131,072 输出 |
 
+- **大上下文按需使用。** 默认 8,192 / 1,024；上下文包含输入及预留输出，实际能力由模型决定。首次选择模型可采用其声明窗口，刷新保留手动较小值，不自动提高输出。
 - **真正动手。** 查找、读取、写入、精确编辑文件，执行终端与 Python、Blender、Git、FFmpeg 等已安装程序，可经批准的网络命令检索资料。无需为每个软件安装专属插件。
 - **减少重复工作。** 紧凑工具契约，成功操作按需压缩为可核验记录；在编辑匹配失败时返回有限原文件片段，避免为一处修改反复读取整个大文件。保留最近错误，不额外调用摘要模型。
 - **每一步都看得见。** 实时工具状态、文件差异、Token、缓存命中、上下文占用、请求耗时和输出速率。写入后独立回读，失败和截断有明确状态。
@@ -142,6 +143,8 @@ notices.go      嵌入自有及第三方许可证
 ```
 
 `go test ./...` 运行 Go 单元及回归测试；Linux 可用 `go build -o TinyHelper-linux ./app` 构建测试入口并运行 `node tests/browser-test.js`（需 Node.js、Playwright 与 Chromium，仅开发者使用）。前端嵌入 EXE，无需另起网页服务。修改 Windows 图标或 manifest 时，可使用 `github.com/akavel/rsrc@v0.10.2` 重建资源：`rsrc -manifest app/TinyHelper.exe.manifest -ico assets/tinyhelper.ico -arch amd64 -o app/rsrc_windows_amd64.syso`。
+
+**大上下文回归（本机 mock 服务，不是实际模型跑分）：** `go test ./app -run 'TestLarge|TestRunBodyBounds'`，验证 1,048,576 / 131,072 请求配置、超过 2 MiB 的实际提示、超过 1 MiB 的回答与推理、流式/非流式、超限拒绝和重启历史回读。独立字节及时限保护仍生效；超长回复完整保留纯文本，可按需渲染 Markdown。设置逻辑：`node tests/model-limits-test.js`。
 
 ### 可复现 Benchmark
 

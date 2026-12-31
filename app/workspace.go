@@ -734,6 +734,12 @@ func atomicWrite(path, content string, mode fs.FileMode) error {
 	return atomicWriteChecked(path, content, mode, nil)
 }
 func atomicWriteChecked(path, content string, mode fs.FileMode, check func() error) error {
+	return atomicWriteWith(path, mode, check, func(f *os.File) error {
+		_, err := f.WriteString(content)
+		return err
+	})
+}
+func atomicWriteWith(path string, mode fs.FileMode, check func() error, write func(*os.File) error) error {
 	if check != nil {
 		if e := check(); e != nil {
 			return e
@@ -749,7 +755,7 @@ func atomicWriteChecked(path, content string, mode fs.FileMode, check func() err
 	name := f.Name()
 	defer os.Remove(name)
 	if e = f.Chmod(mode); e == nil {
-		_, e = f.WriteString(content)
+		e = write(f)
 	}
 	if e == nil {
 		e = f.Sync()
