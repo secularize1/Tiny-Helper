@@ -78,7 +78,7 @@ begin
     'This is not an OS sandbox. Existing chats and user files will not be overwritten or removed. / 此路径不是系统沙箱；卸载保留用户项目文件；可选择清除应用自己的数据。',
     False, '');
   WorkspacePage.Add('Workspace / 工作区：');
-  if DirExists('D:\Documents') then
+  if DirExists('D:\') then
     DefaultWorkspace := 'D:\Documents\Tiny Helper'
   else
     DefaultWorkspace := ExpandConstant('{userdocs}\Tiny Helper');

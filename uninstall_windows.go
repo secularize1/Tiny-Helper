@@ -58,7 +58,7 @@ func runUninstallCleanup(mode string) error {
 		if e != nil {
 			return e
 		}
-		dataErr = cleanOwnedAppData(root, mode == "purge", installedWorkspace())
+		dataErr = cleanOwnedAppData(root, mode == "purge", registeredWorkspace())
 		unlock()
 		// A second instance that started after release locks the file on
 		// Windows, so this fails safely rather than removing its lock.

@@ -22,10 +22,26 @@ func usableInstallWorkspace(path string) string {
 	return path
 }
 
+// Try the preferred default first. If the drive or folder is unavailable,
+// leave any existing files untouched and try the next user's documents path.
+func createDefaultWorkspace(candidates ...string) string {
+	for _, path := range candidates {
+		if !filepath.IsAbs(path) || filepath.Dir(filepath.Clean(path)) == filepath.Clean(path) {
+			continue
+		}
+		if e := os.MkdirAll(path, 0700); e == nil {
+			if usable := usableInstallWorkspace(path); usable != "" {
+				return usable
+			}
+		}
+	}
+	return ""
+}
+
 // Only seed a completely unused dialog. Never replace a chosen workspace
 // or switch an existing chat's directory under the user/model.
 func seedInstallWorkspace(c *Chat, path string) {
-	if c != nil && c.Config.Mode != "chat" && c.Config.Workspace == "" && len(c.Events) == 0 && len(c.History) == 0 {
+	if c != nil && c.Config.Workspace == "" && len(c.Events) == 0 && len(c.History) == 0 {
 		c.Config.Workspace = usableInstallWorkspace(path)
 	}
 }

@@ -14,7 +14,7 @@ import (
 const installerSettingsKey = `Software\secularize1\TinyHelper`
 const installerUninstallKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\secularize1.TinyHelper_is1`
 
-func installedWorkspace() string {
+func registeredWorkspace() string {
 	key, e := registry.OpenKey(registry.CURRENT_USER, installerSettingsKey, registry.QUERY_VALUE)
 	if e != nil {
 		return ""
@@ -25,6 +25,39 @@ func installedWorkspace() string {
 		return ""
 	}
 	return usableInstallWorkspace(path)
+}
+
+// A portable release or an in-place upgrade may have no installation
+// preference. Use the actual Windows Documents known folder for fallback.
+func defaultWorkspaceCandidates() []string {
+	paths := []string{`D:\Documents\Tiny Helper`}
+	if docs, e := windows.KnownFolderPath(windows.FOLDERID_Documents, windows.KF_FLAG_DONT_VERIFY); e == nil && docs != "" {
+		paths = append(paths, filepath.Join(docs, "Tiny Helper"))
+	}
+	if home, e := os.UserHomeDir(); e == nil && home != "" {
+		paths = append(paths, filepath.Join(home, "Documents", "Tiny Helper"))
+	}
+	return paths
+}
+
+// No filesystem creation from config reads, unit tests or uninstall.
+func installedWorkspace() string {
+	if path := registeredWorkspace(); path != "" {
+		return path
+	}
+	for _, path := range defaultWorkspaceCandidates() {
+		if usable := usableInstallWorkspace(path); usable != "" {
+			return usable
+		}
+	}
+	return ""
+}
+
+// Run only during normal application startup (not uninstall or unit tests).
+func ensureDefaultWorkspace() {
+	if registeredWorkspace() == "" {
+		_ = createDefaultWorkspace(defaultWorkspaceCandidates()...)
+	}
 }
 
 // The installer/uninstaller uses this presence mutex to request that the

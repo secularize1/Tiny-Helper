@@ -15,8 +15,9 @@ $null = New-Item -ItemType Directory -Path $root
 $exe = Join-Path $install 'TinyHelper.exe'
 $uninstaller = Join-Path $install 'unins000.exe'
 $p = $null
-function InstallApp([string]$chosenWorkspace) {
-    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="' + $install + '" /WORKSPACE="' + $chosenWorkspace + '" /LOG="' + (Join-Path $root 'install.log') + '"'
+function InstallApp([string]$chosenWorkspace, [string]$expectedWorkspace = $chosenWorkspace) {
+    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="' + $install + '" /LOG="' + (Join-Path $root 'install.log') + '"'
+    if ($chosenWorkspace) { $arguments += ' /WORKSPACE="' + $chosenWorkspace + '"' }
     $script:p = Start-Process -FilePath $Setup -ArgumentList $arguments -PassThru
     if (-not $p.WaitForExit(120000)) { throw 'Installer timed out' }
     if ($p.ExitCode -ne 0) { Get-Content (Join-Path $root 'install.log') -ErrorAction SilentlyContinue; throw "Installer exit $($p.ExitCode)" }
@@ -24,7 +25,7 @@ function InstallApp([string]$chosenWorkspace) {
     $entry = Get-ItemProperty $key
     if ($entry.DisplayName -ne 'Tiny Helper' -or $entry.DisplayVersion -ne $Version -or $entry.InstallLocation.TrimEnd([char]'\') -ine $install) { throw 'Windows uninstall registration mismatch' }
     if ($entry.UninstallString -notlike "*unins000.exe*") { throw 'Uninstall command missing' }
-    if ((Get-ItemProperty $prefs).DefaultWorkspace -ine $chosenWorkspace -or -not (Test-Path $chosenWorkspace -PathType Container)) { throw 'Default workspace was not created and registered' }
+    if ((Get-ItemProperty $prefs).DefaultWorkspace -ine $expectedWorkspace -or -not (Test-Path $expectedWorkspace -PathType Container)) { throw 'Default workspace was not created and registered' }
 }
 function OpenAndClose([string]$expectedWorkspace) {
     if (-not (Test-Path $data)) { $null = New-Item -ItemType Directory -Path $data }
@@ -62,6 +63,16 @@ function UninstallApp([bool]$purge) {
     if ((Test-Path $install) -or (Test-Path $shortcut) -or (Test-Path $key) -or (Test-Path $prefs)) { throw 'Application, updates, shortcut or registration remained' }
 }
 try {
+    # No WORKSPACE parameter: the installer should create the normal default
+    # even if the D: drive has no Documents folder yet.
+    $autoWorkspace = if (Test-Path 'D:\' -PathType Container) { 'D:\Documents\Tiny Helper' } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tiny Helper' }
+    $autoWasPresent = Test-Path $autoWorkspace
+    InstallApp '' $autoWorkspace
+    UninstallApp $true
+    if (-not $autoWasPresent -and (Test-Path $autoWorkspace)) { throw 'Installer-created empty default workspace was left behind' }
+    # The standard uninstaller alone owns any empty folder it created;
+    # don't remove an existing real folder as part of this lifecycle test.
+    Write-Host "Verified automatic default workspace: $autoWorkspace"
     InstallApp $workspace
     Set-Content -LiteralPath (Join-Path $workspace 'keep.txt') -Value 'workspace sentinel' -Encoding ascii
     # Exercise exact registered version refresh after a normal GUI start.
