@@ -222,6 +222,47 @@ button:disabled{opacity:.48}
 .workspace-dialog .modal-footer{justify-content:space-between}
 .settings-context{font-size:14px;font-weight:650;color:var(--ink)}
 #settingsError{flex:1;min-width:0;overflow-wrap:anywhere}
+/* Settings control center: stable shell, vertical navigation, independently scrolling pane. */
+#settings{width:min(850px,calc(100vw - 32px));height:min(680px,calc(100dvh - 32px));max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:0;overflow:hidden;background:var(--surface);border:1px solid var(--line);border-radius:17px;color:var(--ink)}
+#settings[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#settings .modal-head,#settings .modal-footer{position:static;z-index:auto;background:var(--surface);padding:15px 22px}
+#settings .modal-head h2{font-size:18px;font-weight:650}
+.settings-layout{display:grid;grid-template-columns:185px minmax(0,1fr);min-height:0;min-width:0}
+.settings-nav{background:var(--bg);border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column;gap:5px;min-width:0;overflow:auto}
+.settings-nav button{display:block;width:100%;min-width:0;text-align:left;white-space:normal;border:1px solid transparent;background:transparent;border-radius:8px;padding:11px 12px;font-size:14px;font-weight:500;color:var(--muted);line-height:1.35;transition:background .12s,color .12s,border-color .12s}
+.settings-nav button:hover:not(:disabled),.settings-nav button:focus-visible{background:var(--soft);color:var(--ink)}
+.settings-nav button.active{background:var(--soft);color:var(--accent);font-weight:650;border-color:var(--line)}
+.settings-pane{min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+#settings .settings-panel{display:grid;align-content:start;gap:18px;width:100%;min-width:0;max-width:680px;padding:26px 30px 30px}
+.settings-heading{min-width:0;display:grid;gap:6px;margin-bottom:2px}
+.settings-heading h3{font-size:20px;line-height:1.3;margin:0;font-weight:650;letter-spacing:-.2px}
+.settings-heading p,.settings-subheading p{margin:0;font-size:13px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+.settings-subheading{display:grid;gap:4px;padding-top:15px;border-top:1px solid var(--line);min-width:0}
+.settings-subheading h4{font-size:14px;font-weight:650;color:var(--ink);margin:0}
+#settings .field{min-width:0;gap:7px}
+#settings .field input,#settings .field select{min-width:0;max-width:100%}
+#settings .pair{gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#settings .row-buttons{gap:8px;min-width:0}
+#settings .row-buttons>*{min-width:0;max-width:100%}
+#settings .settings-management{min-width:0;display:grid;gap:9px}
+#settings #connectionPanel{gap:13px;padding-top:22px}
+#settings #connectionPanel .field input,#settings #connectionPanel .field select{min-height:39px;padding:9px 11px}
+#settings .settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-width:0}
+#settings .settings-actions .message{margin:0;flex:1 1 120px;overflow-wrap:anywhere;line-height:1.5}
+#settings .settings-management{border-top:1px solid var(--line);padding-top:14px}
+#settings .settings-management .management-heading{border-top:0;padding-top:0}#settings .settings-management .row-buttons button{padding-left:8px;padding-right:8px}
+#settings .settings-context{overflow-wrap:anywhere;line-height:1.6;padding:9px 12px;border-radius:8px;background:var(--bg);font-size:13px}
+#settings .permission-row{display:flex;align-items:flex-start;gap:10px;line-height:1.5;font-size:14px;color:var(--ink)}
+#settings .permission-row input{flex:none;margin:3px 0 0}
+#settings .permission-copy{display:grid;gap:3px;min-width:0}
+#settings .permission-copy small{font-size:12px;font-weight:400;color:var(--muted);line-height:1.5}
+#settings .license-details{padding:11px 0 0;border-top:1px solid var(--line)}
+#settings .modal-footer{justify-content:space-between;align-items:center;gap:12px}
+#settings .modal-footer button{margin-left:auto;min-width:86px;flex:none}
+#settingsError{margin:0;line-height:1.45}
+@media(max-width:620px){#settings{width:calc(100vw - 20px);max-width:calc(100vw - 20px);height:min(680px,calc(100dvh - 20px));max-height:calc(100dvh - 20px);border-radius:13px}.settings-layout{grid-template-columns:108px minmax(0,1fr)}.settings-nav{padding:13px 6px;gap:4px}.settings-nav button{font-size:12px;padding:9px 7px}.settings-pane{scrollbar-gutter:auto}#settings .settings-panel{padding:19px 14px 24px;gap:13px}#settings #connectionPanel{padding-top:19px}#settings .settings-heading h3{font-size:18px}#settings .pair{grid-template-columns:1fr;gap:13px}#settings .row-buttons button{font-size:12px;padding:7px 9px}#settings .modal-head,#settings .modal-footer{padding:11px 13px}#settings .settings-management .row-buttons{gap:4px}#settings .settings-management .row-buttons button{padding:7px 5px}}
+@media(max-width:345px){.settings-layout{grid-template-columns:91px minmax(0,1fr)}.settings-nav button{padding:8px 5px;font-size:11px}#settings .settings-panel{padding-left:10px;padding-right:10px}}
+@media(max-height:380px){#settings .modal-head,#settings .modal-footer{padding-top:7px;padding-bottom:7px}}
 .setup-connection{font-weight:650;color:var(--accent);background:var(--soft);border-color:var(--line);white-space:nowrap}
 
 /* A single, full-width bottom status bar; details never reflow the chat. */
@@ -396,27 +437,42 @@ button:disabled{opacity:.48}
 </div>
 <div class="modal-footer"><button type="button" class="text" id="clearWorkspaceDraft">清空路径</button><button type="submit" class="primary" id="applyWorkspace">应用</button></div>
 </form></dialog>
-<dialog id="settings" class="settings" aria-labelledby="settingsTitle"><div class="modal-head"><h2 id="settingsTitle">设置</h2><button class="text icon-button" id="closeSettings" aria-label="关闭设置" title="关闭设置"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="tabs"><button id="tabConnection" class="active" aria-pressed="true">模型连接</button><button id="tabModel" aria-pressed="false">模型参数</button><button id="tabAgent" aria-pressed="false">Agent</button><button id="tabApp" aria-pressed="false">应用</button></div>
-<div class="modal-body" id="connectionPanel">
-<div class="field"><label>连接</label><div class="row-buttons"><select id="editProfile" style="flex:1"></select><button id="addProfile">添加连接</button></div></div>
-<div class="field"><label for="profileName">名称</label><input id="profileName" placeholder="例如 自定义模型"></div>
-<div class="field"><label for="baseURL">API Base URL</label><input id="baseURL" type="url" placeholder="https://…/v1"></div>
+<dialog id="settings" class="settings" aria-labelledby="settingsTitle"><div class="modal-head"><h2 id="settingsTitle">设置</h2><button class="text icon-button" id="closeSettings" aria-label="关闭设置" title="关闭设置"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+<div class="settings-layout"><nav class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical"><button type="button" id="tabConnection" role="tab" class="active" aria-selected="true" aria-controls="connectionPanel" tabindex="0">模型连接</button><button type="button" id="tabModel" role="tab" aria-selected="false" aria-controls="modelPanel" tabindex="-1">模型参数</button><button type="button" id="tabAgent" role="tab" aria-selected="false" aria-controls="agentPanel" tabindex="-1">工具与权限</button><button type="button" id="tabApp" role="tab" aria-selected="false" aria-controls="appPanel" tabindex="-1">应用与更新</button></nav>
+<div class="settings-pane" id="settingsPane">
+<section class="modal-body settings-panel" id="connectionPanel" role="tabpanel" aria-labelledby="tabConnection">
+<header class="settings-heading"><h3>模型连接</h3><p>管理 OpenAI Chat Completions 兼容的模型服务。</p></header>
+<div class="field"><label for="editProfile">连接</label><div class="row-buttons"><select id="editProfile" style="flex:1"></select><button id="addProfile">添加连接</button></div></div>
+<div class="field"><label for="profileName">连接名称</label><input id="profileName" placeholder="例如 自定义模型"></div>
+<div class="field"><label for="baseURL">API Base URL</label><input id="baseURL" type="url" placeholder="https://…/v1"><p class="field-note">远程 URL 使用 HTTPS。</p></div>
 <div class="field"><label for="apiKey">API Key</label><input id="apiKey" type="password" autocomplete="off" placeholder="仅在修改密钥时输入"><p id="keyStatus" class="field-note"></p></div>
-<div class="row-buttons"><button class="primary" id="saveProfile">保存连接</button><button id="connect">读取模型</button><button class="text danger" id="clearKey">清除密钥</button><button class="text danger" id="deleteProfile">删除连接</button></div><p class="message" id="connectStatus"></p>
+<div class="settings-actions"><div class="row-buttons"><button class="primary" id="connect">保存并读取模型</button><button id="saveProfile">仅保存连接</button></div><p class="message" id="connectStatus"></p></div>
 <div class="field hidden" id="manualModelField"><label for="manualModel">手动模型 ID</label><div class="row-buttons"><input id="manualModel" style="flex:1" placeholder="模型 ID"><button id="addManualModel">添加并选择</button></div></div>
-<p class="field-note">兼容 OpenAI Chat Completions；远程 URL 使用 HTTPS。</p></div>
-<div class="modal-body hidden" id="modelPanel">
-<div class="settings-context" id="modelSettingsName"></div>
+<div class="settings-management"><div class="settings-subheading management-heading"><h4>连接管理</h4></div><div class="row-buttons"><button class="text danger" id="clearKey">清除密钥</button><button class="text danger" id="deleteProfile">删除连接</button></div></div>
+</section>
+<section class="modal-body settings-panel hidden" id="modelPanel" role="tabpanel" aria-labelledby="tabModel">
+<header class="settings-heading"><h3>模型参数</h3><p>设置本次对话的上下文与输出预算。</p></header>
+<div class="field"><label>当前模型</label><div class="settings-context" id="modelSettingsName"></div></div>
+<div class="settings-subheading"><h4>Token 预算</h4></div>
 <div class="pair"><div class="field"><label for="context">上下文窗口（tokens）</label><input id="context" type="number" min="2048" max="1048576" step="1024"></div><div class="field"><label for="output">输出上限（tokens）</label><input id="output" type="number" min="64" max="131072"></div></div>
 <p class="field-note">默认 8,192 / 1,024；可选上限 1,048,576 / 131,072。上下文包含输入及预留输出，实际能力取决于模型。更大设置不会自动增加内容或输出预算。</p>
-</div>
-<div class="modal-body hidden" id="agentPanel">
+</section>
+<section class="modal-body settings-panel hidden" id="agentPanel" role="tabpanel" aria-labelledby="tabAgent">
+<header class="settings-heading"><h3>工具与权限</h3><p>控制 Agent 的工具预算和工作区修改方式。</p></header>
+<div class="settings-subheading"><h4>执行限制</h4></div>
 <div class="pair"><div class="field"><label for="steps">最大工具轮数</label><input id="steps" type="number" min="1" max="100"></div><div class="field"><label for="toolChars">工具内容上限（字）</label><input id="toolChars" type="number" min="500" max="24000"></div></div>
-<div class="field"><label for="timeout">命令超时（秒）</label><input id="timeout" type="number" min="5" max="900"></div><label class="inline"><input id="allowEdits" type="checkbox">文件修改：自动执行（取消勾选则逐次确认）</label>
-<p class="field-note">文件内容按需发送至模型连接；命令默认逐次确认。关闭直接修改时，写入和编辑也需确认。</p></div>
-<div class="modal-body hidden" id="appPanel">
-<div class="field"><label>应用更新</label><div class="row-buttons"><span id="appVersion" class="field-note">Tiny Helper</span><button id="updateCheck">检查更新</button><button id="updateInstall" class="primary hidden">更新并重启</button></div><p class="message" id="updateStatus" role="status" aria-live="polite">更新保留历史和设置。</p><p class="field-note">开发版未正式签名；更新仅从官方 GitHub 下载并校验，不静默安装。</p></div>
-<details id="licenseDetails" class="license-details"><summary>应用与第三方许可证</summary><pre id="licenseText"></pre></details></div><div class="modal-footer"><span id="settingsError" class="message error-text" role="alert"></span><button class="primary" id="doneSettings">完成</button></div></dialog>
+<div class="field"><label for="timeout">命令超时（秒）</label><input id="timeout" type="number" min="5" max="900"></div>
+<div class="settings-subheading"><h4>工作区权限</h4></div>
+<label class="permission-row"><input id="allowEdits" type="checkbox"><span class="permission-copy">自动执行普通文件修改<small>取消勾选后，写入与编辑逐次确认。</small></span></label>
+<p class="field-note">文件内容按需发送至模型连接；外部命令默认逐次确认。</p>
+</section>
+<section class="modal-body settings-panel hidden" id="appPanel" role="tabpanel" aria-labelledby="tabApp">
+<header class="settings-heading"><h3>应用与更新</h3><p>检查版本和查看许可证。</p></header>
+<div class="settings-subheading"><h4>应用更新</h4></div>
+<div class="field"><div class="row-buttons"><span id="appVersion" class="settings-context">Tiny Helper</span><button id="updateCheck">检查更新</button><button id="updateInstall" class="primary hidden">更新并重启</button></div><p class="message" id="updateStatus" role="status" aria-live="polite">更新保留历史和设置。</p><p class="field-note">开发版未正式签名；更新仅从官方 GitHub 下载并校验，不静默安装。</p></div>
+<details id="licenseDetails" class="license-details"><summary>应用与第三方许可证</summary><pre id="licenseText"></pre></details>
+</section>
+</div></div><div class="modal-footer"><span id="settingsError" class="message error-text" role="alert"></span><button class="primary" id="doneSettings">完成</button></div></dialog>
 <script src="/markdown-it.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -740,8 +796,10 @@ $('moreButton').onclick=()=>menuOpen($('chatMenu').hidden);
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.menu-anchor'))menuOpen(false)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('chatMenu').hidden){menuOpen(false);$('moreButton').focus()}});
 
-function tab(t){for(const [name,id,panel] of [['connection','tabConnection','connectionPanel'],['model','tabModel','modelPanel'],['agent','tabAgent','agentPanel'],['app','tabApp','appPanel']]){const active=t===name;$(id).classList.toggle('active',active);$(id).setAttribute('aria-pressed',String(active));$(panel).classList.toggle('hidden',!active)}if(t==='model')$('modelSettingsName').textContent=$('model').selectedOptions[0]?.textContent||'尚未选择模型'}
-$('tabConnection').onclick=()=>tab('connection');$('tabModel').onclick=()=>tab('model');$('tabAgent').onclick=()=>tab('agent');$('tabApp').onclick=()=>tab('app');
+let lastSettingsSection='connection';
+const settingsSections=[['connection','tabConnection','connectionPanel'],['model','tabModel','modelPanel'],['agent','tabAgent','agentPanel'],['app','tabApp','appPanel']];
+function tab(t){lastSettingsSection=t;for(const [name,id,panel] of settingsSections){const active=t===name;$(id).classList.toggle('active',active);$(id).setAttribute('aria-selected',String(active));$(id).tabIndex=active?0:-1;$(panel).classList.toggle('hidden',!active)}if(t==='model')$('modelSettingsName').textContent=$('model').value||$('model').selectedOptions[0]?.textContent||'尚未选择模型';$('settingsPane').scrollTop=0}
+for(const [i,[name,id]] of settingsSections.entries()){const button=$(id);button.onclick=()=>tab(name);button.addEventListener('keydown',e=>{if(e.isComposing||e.altKey||e.ctrlKey||e.metaKey||!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;e.preventDefault();const target=e.key==='Home'?0:e.key==='End'?settingsSections.length-1:(i+(e.key==='ArrowDown'?1:-1)+settingsSections.length)%settingsSections.length;tab(settingsSections[target][0]);$(settingsSections[target][1]).focus({preventScroll:true})})}
 async function modalAction(fn){if(modalBusy||running||transitioning||stopping||state?.busy)return;modalBusy=true;$('settingsError').textContent='';const controls=[...$('settings').querySelectorAll('button,input,select')];const prev=controls.map(x=>x.disabled);controls.forEach(x=>x.disabled=true);updateControls();try{await fn()}catch(e){$('settingsError').textContent=e.message;showStatus('设置未保存')}finally{modalBusy=false;controls.forEach((x,i)=>x.disabled=prev[i]);$('profileName').disabled=false;$('clearKey').disabled=!profile(profileDraftID)?.hasKey;$('deleteProfile').disabled=!profile(profileDraftID);updateControls()}}
 let workspaceForReference=false;
 function openWorkspace(forReference=false){if(blocked())return;workspaceForReference=forReference;$('workspaceDraft').value=$('workspace').value;$('workspaceError').textContent='';$('workspaceDialog').showModal();updateControls();$('workspaceDraft').focus()}
@@ -755,7 +813,7 @@ $('workspaceForm').onsubmit=async e=>{e.preventDefault();const follow=workspaceF
 
 function profileFields(id){const p=profile(id);profileDraftID=id||'';$('profileName').value=p?.name||'';$('profileName').disabled=modalBusy;$('baseURL').value=p?.baseURL||'';$('apiKey').value='';$('keyStatus').textContent=p?.keySaved?'已加密保存，留空保持原密钥':p?.hasKey?'仅当前会话有密钥':'未保存密钥';$('clearKey').disabled=modalBusy||!p?.hasKey;$('deleteProfile').disabled=modalBusy||!p;message('')}
 function editOptions(){const s=$('editProfile'),blank=el('option','','新连接');blank.value='';s.replaceChildren(blank,...state.profiles.map(p=>{const o=el('option','',p.name);o.value=p.id;return o}));s.value=profileDraftID||''}
-function openSettings(which='connection'){if(blocked())return;$('settingsError').textContent='';$('manualModelField').classList.add('hidden');profileFields($('provider').value);editOptions();tab(which);if(!$('settings').open)$('settings').showModal();updateControls()}
+function openSettings(which=lastSettingsSection){if(blocked())return;$('settingsError').textContent='';$('manualModelField').classList.add('hidden');profileFields($('provider').value);editOptions();tab(which);if(!$('settings').open){$('settings').showModal();$('settings').querySelector('.settings-nav [aria-selected=true]')?.focus({preventScroll:true})}updateControls()}
 $('settingsButton').onclick=()=>openSettings();$('workspaceButton').onclick=()=>openWorkspace();
 $('editProfile').onchange=()=>profileFields($('editProfile').value);$('addProfile').onclick=()=>{profileFields('');editOptions();$('profileName').focus()};
 async function saveProfile(clear=false){const request={id:profileDraftID,name:$('profileName').value,baseURL:$('baseURL').value,key:$('apiKey').value,clear};try{await saveConfig();const s=await jsonAPI('profile/save',request);setState(s,false);profileDraftID=s.config.profileID;editOptions();profileFields(profileDraftID);message('已保存连接');return true}catch(e){message(e.message,true);return false}}
