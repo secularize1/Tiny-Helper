@@ -17,6 +17,8 @@ import (
 func decodeWorkspaceArgs(raw []byte) (ToolArgs, error) { return decodeToolArgs(raw, "") }
 func decodeNativeCall(call Call) (ToolArgs, error) {
 	switch call.Function.Name {
+	case "read_skill_reference":
+		return decodeToolArgs([]byte(call.Function.Arguments), "skill_read")
 	case "calculate":
 		return decodeToolArgs([]byte(call.Function.Arguments), "calc")
 	case "workspace":
@@ -74,6 +76,17 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 			if _, found := fields[field]; found {
 				return a, errors.New("candidate choice cannot be mixed with replacement text or commands")
 			}
+		}
+		return a, nil
+	}
+	if a.Op == "skill_read" {
+		for k := range fields {
+			if k != "op" && k != "path" {
+				return a, errors.New("read_skill_reference accepts only relative path")
+			}
+		}
+		if v := fields["path"]; len(v) == 0 || v[0] != '"' || strings.TrimSpace(a.Path) == "" {
+			return a, errors.New("read_skill_reference requires path")
 		}
 		return a, nil
 	}

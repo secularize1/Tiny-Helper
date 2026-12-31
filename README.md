@@ -105,6 +105,8 @@
 
 例如：`在工作区创建 hello.txt，写入 Hello Tiny Helper，再读取确认，不要使用终端。`
 
+**Skills 与上下文管理：** 在「设置 → Skills」选择并信任本地技能文件夹（各子目录包含带 name、description frontmatter 的 SKILL.md），首次选择文件夹默认建议开启自动匹配，也可关闭并在输入框输入 `/技能名 任务`。框架只在匹配时读取技能正文，支持按需读取选定技能的 `references/` 内有限 UTF-8 文本；不会自动加载项目技能、安装插件或执行脚本，原有工作区及终端权限不变。输入 `/compact` 可在本地将符合条件的、已验证旧文件写入/编辑长参数转换为简短历史证据，保留原始对话、失败记录和近期工具组；没有安全可压缩内容时不做改动。它不是调用模型生成通用摘要，不额外消耗模型 Token；上下文压力较高时自动按需压缩。
+
 Tiny Helper 不内置模型、密钥或模型服务；模型费用与功能取决于供应商。原生工具不兼容时可尝试兼容工具模式。Windows 系统需要 [WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)；Agent 操作 Blender 等软件时需本机已安装相应程序。
 
 ### 安装与更新

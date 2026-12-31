@@ -13,6 +13,7 @@ import (
 type requestOptions struct {
 	noUsage, noParallel, noChoice, completionTokens, nonStreaming bool
 	scope                                                         turnScope
+	skillReference                                                bool
 }
 
 func (o requestOptions) body(c Config, msgs []Message) map[string]any {
@@ -31,7 +32,17 @@ func (o requestOptions) body(c Config, msgs []Message) map[string]any {
 		b["reasoning_effort"] = "xhigh"
 	}
 	if c.Mode == "native" {
-		b["tools"] = o.scope.schema()
+		schema := o.scope.schema()
+		if o.skillReference && len(schema) > 1 {
+			// Keep the ordinary tool surface unchanged unless a trusted
+			// Skill was actually activated for this task.
+			merged := append([]byte{}, schema[:len(schema)-1]...)
+			merged = append(merged, ',')
+			merged = append(merged, skillReferenceSchema...)
+			merged = append(merged, ']')
+			schema = json.RawMessage(merged)
+		}
+		b["tools"] = schema
 		if !o.noChoice {
 			b["tool_choice"] = "auto"
 		}

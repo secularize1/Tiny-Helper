@@ -92,6 +92,12 @@ func toolLedger(messages []Message) []string {
 	var ledger []string
 	calls := map[string]ToolArgs{}
 	for _, m := range messages {
+		// Only the local replay projection sets this typed field; it is not
+		// serialized, so a model's ordinary assistant text cannot forge it.
+		if m.ReplayCheckpoint != nil {
+			ledger = append(ledger, fmt.Sprintf("%s %q: ok (historical verified mutation; re-read current file)", m.ReplayCheckpoint.Operation, m.ReplayCheckpoint.Path))
+			continue
+		}
 		if m.Role == "assistant" {
 			for _, c := range m.ToolCalls {
 				a, _ := decodeNativeCall(c)

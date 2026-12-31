@@ -23,17 +23,18 @@ type Profile struct {
 	ModelBudgets   map[string]ModelBudget `json:"modelBudgets,omitempty"`
 }
 type Chat struct {
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	Updated  int64     `json:"updated"`
-	Config   Config    `json:"config"`
-	Events   []Event   `json:"events"`
-	History  []Message `json:"history,omitempty"`
-	Project  string    `json:"project,omitempty"`
-	Provider string    `json:"provider,omitempty"`
-	Mode     string    `json:"mode,omitempty"`
-	InFlight bool      `json:"inFlight,omitempty"`
-	Recovery []string  `json:"recovery,omitempty"`
+	ID              string    `json:"id"`
+	Title           string    `json:"title"`
+	Updated         int64     `json:"updated"`
+	Config          Config    `json:"config"`
+	Events          []Event   `json:"events"`
+	History         []Message `json:"history,omitempty"`
+	CompactedGroups []string  `json:"compactedGroups,omitempty"`
+	Project         string    `json:"project,omitempty"`
+	Provider        string    `json:"provider,omitempty"`
+	Mode            string    `json:"mode,omitempty"`
+	InFlight        bool      `json:"inFlight,omitempty"`
+	Recovery        []string  `json:"recovery,omitempty"`
 }
 type DiskState struct {
 	OnboardingPending bool       `json:"onboardingPending"`
@@ -41,6 +42,7 @@ type DiskState struct {
 	Chats             []*Chat    `json:"chats"`
 	Active            string     `json:"active"`
 	View              ViewPrefs  `json:"view"`
+	Skills            SkillPrefs `json:"skills,omitempty"`
 }
 type PublicProfile struct {
 	ID             string                 `json:"id"`
