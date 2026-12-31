@@ -60,33 +60,52 @@ func skillRoot(raw string) (*os.Root, string, error) {
 		return nil, "", errors.New("无效的 Skills 文件夹")
 	}
 	abs = filepath.Clean(abs)
+	// Windows short (8.3) aliases expand without involving a link. Inspect
+	// each directory entry and its reparse attributes instead of comparing
+	// path strings. This is the same conservative policy as local uninstall.
+	for p := abs; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() {
+			return nil, "", errors.New("请选择存在的实体文件夹")
+		}
+		linked, err := isUninstallLink(p, info)
+		if err != nil || linked {
+			return nil, "", errors.New("Skills 文件夹及其上级不能是符号链接或重解析点")
+		}
+		if filepath.Dir(p) == p {
+			break
+		}
+	}
 	resolved, e := filepath.EvalSymlinks(abs)
-	if e != nil || !sameSkillPath(abs, resolved) {
-		return nil, "", errors.New("请选择存在的实体文件夹，不支持符号链接")
+	if e != nil {
+		return nil, "", errors.New("无法解析 Skills 文件夹")
 	}
-	st, e := os.Lstat(abs)
-	if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return nil, "", errors.New("请选择实体 Skills 文件夹")
-	}
-	root, e := os.OpenRoot(abs)
+	before, e := os.Stat(abs)
 	if e != nil {
 		return nil, "", errors.New("无法打开 Skills 文件夹")
 	}
-	return root, abs, nil
-}
-func sameSkillPath(a, b string) bool {
-	if filepath.Separator == '\\' {
-		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	after, e := os.Stat(resolved)
+	if e != nil || !os.SameFile(before, after) {
+		return nil, "", errors.New("Skills 文件夹已变更")
 	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	root, e := os.OpenRoot(resolved)
+	if e != nil {
+		return nil, "", errors.New("无法打开 Skills 文件夹")
+	}
+	return root, resolved, nil
 }
+
 func skillDir(root *os.Root, name string) (*os.Root, error) {
 	if !validSkillName(name) {
 		return nil, errors.New("无效 Skill 名称")
 	}
 	st, e := root.Lstat(name)
-	if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+	if e != nil || !st.IsDir() {
 		return nil, errors.New("Skill 不存在或不是实体目录")
+	}
+	linked, e := isUninstallLink(filepath.Join(root.Name(), name), st)
+	if e != nil || linked {
+		return nil, errors.New("Skill 目录不能为符号链接或重解析点")
 	}
 	return root.OpenRoot(name)
 }
@@ -100,9 +119,14 @@ func skillFile(root *os.Root, name string) (*os.File, error) {
 		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
 			return nil, errors.New("不允许隐藏文件或路径穿越")
 		}
-		st, e := root.Lstat(filepath.FromSlash(strings.Join(parts[:i+1], "/")))
-		if e != nil || st.Mode()&os.ModeSymlink != 0 {
+		local := filepath.FromSlash(strings.Join(parts[:i+1], "/"))
+		st, e := root.Lstat(local)
+		if e != nil {
 			return nil, errors.New("文件不存在或为符号链接")
+		}
+		linked, e := isUninstallLink(filepath.Join(root.Name(), local), st)
+		if e != nil || linked {
+			return nil, errors.New("文件为符号链接或重解析点")
 		}
 		if i < len(parts)-1 && !st.IsDir() {
 			return nil, errors.New("无效的 Skill 目录")

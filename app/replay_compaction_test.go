@@ -139,6 +139,11 @@ func replaySetup(t *testing.T, upURL string, history []Message, context int) (*A
 		t.Fatal(e)
 	}
 	root := t.TempDir()
+	canonical, e := filepath.EvalSymlinks(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	root = canonical
 	s := httptest.NewServer(a.handler())
 	t.Cleanup(s.Close)
 	var state PublicState
@@ -159,7 +164,7 @@ func replaySetup(t *testing.T, upURL string, history []Message, context int) (*A
 	a.provider = upURL + "|" + fmt.Sprintf("%x", sha256.Sum256(nil))
 	a.activeLocked().Events = []Event{{Kind: "user", Text: "Original visible task"}, {Kind: "text", Text: "Original visible response"}}
 	a.syncChatLocked()
-	e := a.saveLocked()
+	e = a.saveLocked()
 	a.mu.Unlock()
 	if e != nil {
 		t.Fatal(e)

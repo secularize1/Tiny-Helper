@@ -57,6 +57,17 @@ func TestSkillsCatalogSelectionAndTrust(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer r.Close()
+	linkRoot := filepath.Join(t.TempDir(), "link-root")
+	if os.Symlink(root, linkRoot) == nil {
+		if found, _, e := skillRoot(linkRoot); e == nil {
+			found.Close()
+			t.Fatal("linked root accepted")
+		}
+		if found, _, e := skillRoot(filepath.Join(linkRoot, "pdf-report")); e == nil {
+			found.Close()
+			t.Fatal("linked ancestor accepted")
+		}
+	}
 	if _, e := readSkillBody(r, "oversize"); e == nil {
 		t.Fatal("oversized body accepted")
 	}
@@ -124,8 +135,12 @@ func TestSkillSettingsPersistenceAndExplicitTrust(t *testing.T) {
 	if list.StatusCode != 200 || len(catalog.Skills) != 1 || catalog.Skills[0].Name != "invoice-pdf" {
 		t.Fatalf("authenticated GET catalog: %d %+v", list.StatusCode, catalog)
 	}
+	canonical, e := filepath.EvalSymlinks(root)
+	if e != nil {
+		t.Fatal(e)
+	}
 	b := newApp()
-	if e := b.loadStore(data); e != nil || b.state.Skills.Directory != root || !b.state.Skills.Auto {
+	if e := b.loadStore(data); e != nil || b.state.Skills.Directory != canonical || !b.state.Skills.Auto {
 		t.Fatal("persistence", e, b.state.Skills)
 	}
 	a.busy = true
