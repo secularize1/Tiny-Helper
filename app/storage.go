@@ -14,11 +14,13 @@ import (
 )
 
 type Profile struct {
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	BaseURL   string      `json:"baseURL"`
-	KeyCipher []byte      `json:"keyCipher,omitempty"`
-	Models    []ModelInfo `json:"models,omitempty"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	BaseURL        string                 `json:"baseURL"`
+	KeyCipher      []byte                 `json:"keyCipher,omitempty"`
+	Models         []ModelInfo            `json:"models,omitempty"`
+	SelectedModels []string               `json:"selectedModels,omitempty"`
+	ModelBudgets   map[string]ModelBudget `json:"modelBudgets,omitempty"`
 }
 type Chat struct {
 	ID       string    `json:"id"`
@@ -34,18 +36,21 @@ type Chat struct {
 	Recovery []string  `json:"recovery,omitempty"`
 }
 type DiskState struct {
-	Profiles []*Profile `json:"profiles"`
-	Chats    []*Chat    `json:"chats"`
-	Active   string     `json:"active"`
-	View     ViewPrefs  `json:"view"`
+	OnboardingPending bool       `json:"onboardingPending"`
+	Profiles          []*Profile `json:"profiles"`
+	Chats             []*Chat    `json:"chats"`
+	Active            string     `json:"active"`
+	View              ViewPrefs  `json:"view"`
 }
 type PublicProfile struct {
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	BaseURL  string      `json:"baseURL"`
-	HasKey   bool        `json:"hasKey"`
-	KeySaved bool        `json:"keySaved"`
-	Models   []ModelInfo `json:"models,omitempty"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	BaseURL        string                 `json:"baseURL"`
+	HasKey         bool                   `json:"hasKey"`
+	KeySaved       bool                   `json:"keySaved"`
+	Models         []ModelInfo            `json:"models,omitempty"`
+	SelectedModels []string               `json:"selectedModels,omitempty"`
+	ModelBudgets   map[string]ModelBudget `json:"modelBudgets,omitempty"`
 }
 type ChatSummary struct {
 	ID      string `json:"id"`
@@ -53,15 +58,16 @@ type ChatSummary struct {
 	Updated int64  `json:"updated"`
 }
 type PublicState struct {
-	Profiles []PublicProfile `json:"profiles"`
-	Chats    []ChatSummary   `json:"chats"`
-	Active   string          `json:"active"`
-	Config   Config          `json:"config"`
-	Events   []Event         `json:"events"`
-	Busy     bool            `json:"busy"`
-	RunID    string          `json:"runID,omitempty"`
-	UndoIDs  []string        `json:"undoIDs,omitempty"`
-	View     ViewPrefs       `json:"view"`
+	OnboardingPending bool            `json:"onboardingPending"`
+	Profiles          []PublicProfile `json:"profiles"`
+	Chats             []ChatSummary   `json:"chats"`
+	Active            string          `json:"active"`
+	Config            Config          `json:"config"`
+	Events            []Event         `json:"events"`
+	Busy              bool            `json:"busy"`
+	RunID             string          `json:"runID,omitempty"`
+	UndoIDs           []string        `json:"undoIDs,omitempty"`
+	View              ViewPrefs       `json:"view"`
 }
 
 func defaultConfig() Config {
@@ -72,7 +78,7 @@ func defaultConfig() Config {
 func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
 func newState() *DiskState {
 	chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: defaultConfig(), Events: []Event{}}
-	return &DiskState{Profiles: []*Profile{}, Chats: []*Chat{chat}, Active: chat.ID}
+	return &DiskState{OnboardingPending: true, Profiles: []*Profile{}, Chats: []*Chat{chat}, Active: chat.ID}
 }
 func dataDir() string {
 	if runtime.GOOS == "windows" {
@@ -103,6 +109,9 @@ func (a *App) loadStore(dir string) error {
 			return errors.New("本地历史格式无效（原文件未修改）")
 		}
 		a.state = &state
+		if len(state.Profiles) > 0 {
+			a.state.OnboardingPending = false
+		}
 	} else if !os.IsNotExist(e) {
 		return e
 	}
@@ -200,9 +209,9 @@ func (a *App) saveLocked() error {
 	return e
 }
 func (a *App) publicLocked() PublicState {
-	p := PublicState{Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID, View: normalizeViewPrefs(a.state.View)}
+	p := PublicState{OnboardingPending: a.state.OnboardingPending, Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID, View: normalizeViewPrefs(a.state.View)}
 	for _, r := range a.state.Profiles {
-		p.Profiles = append(p.Profiles, PublicProfile{r.ID, r.Name, r.BaseURL, a.vault[r.ID] != "", len(r.KeyCipher) > 0 && a.vault[r.ID] != "", r.Models})
+		p.Profiles = append(p.Profiles, PublicProfile{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, HasKey: a.vault[r.ID] != "", KeySaved: len(r.KeyCipher) > 0 && a.vault[r.ID] != "", Models: r.Models, SelectedModels: r.SelectedModels, ModelBudgets: r.ModelBudgets})
 	}
 	for _, c := range a.state.Chats {
 		p.Chats = append(p.Chats, ChatSummary{c.ID, c.Title, c.Updated})
@@ -211,9 +220,10 @@ func (a *App) publicLocked() PublicState {
 	if c := a.activeLocked(); c != nil {
 		p.Config = safeConfig(normalizeConfig(c.Config))
 		if profile := a.profileLocked(p.Config.ProfileID); profile != nil {
-			if bounded, err := applyModelCaps(p.Config, profile.Models); err == nil {
-				p.Config = bounded
-			}
+			// Managed budgets belong to the connection+model, not a stale
+			// snapshot in an older conversation. Legacy profiles have no
+			// budget map and keep their original chat-specific settings.
+			p.Config = applySavedBudget(p.Config, profile)
 		}
 		p.Events = append(p.Events, c.Events...)
 		p.UndoIDs = a.undoIDsLocked(c)
@@ -440,11 +450,25 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		}
 		if chat := a.activeLocked(); chat != nil {
 			next := safeConfig(c)
-			if next != chat.Config {
+			p := a.profileLocked(next.ProfileID)
+			var oldBudgets map[string]ModelBudget
+			budgetChanged := false
+			if p != nil && p.ModelBudgets != nil && next.Model != "" {
+				if old, ok := p.ModelBudgets[next.Model]; ok && old != (ModelBudget{next.Context, next.Output}) {
+					oldBudgets = p.ModelBudgets
+					p.ModelBudgets = cloneBudgets(oldBudgets)
+					p.ModelBudgets[next.Model] = ModelBudget{next.Context, next.Output}
+					budgetChanged = true
+				}
+			}
+			if next != chat.Config || budgetChanged {
 				old := chat.Config
 				chat.Config = next
 				if err := a.saveLocked(); err != nil {
 					chat.Config = old
+					if budgetChanged {
+						p.ModelBudgets = oldBudgets
+					}
 					writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
 					return
 				}
@@ -497,17 +521,37 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			a.state.Profiles = append(a.state.Profiles, p)
 		}
 		oldProfile := *p
+		oldPending := a.state.OnboardingPending
 		oldKey, hadKey := a.vault[p.ID]
 		chat := a.activeLocked()
 		var oldConfig Config
 		if chat != nil {
 			oldConfig = chat.Config
 		}
-		// Changing the endpoint must not carry an old credential to a new server.
-		if p.BaseURL != "" && p.BaseURL != cc.BaseURL {
+		// Changing the endpoint must not carry an old credential or managed
+		// model selection/budget to a new server, including inactive chats.
+		changedEndpoint := p.BaseURL != "" && p.BaseURL != cc.BaseURL
+		oldOtherConfigs := map[*Chat]Config{}
+		if changedEndpoint {
+			for _, other := range a.state.Chats {
+				if other != chat && other.Config.ProfileID == p.ID {
+					oldOtherConfigs[other] = other.Config
+					other.Config.Model = ""
+					if len(oldProfile.ModelBudgets) > 0 {
+						other.Config.Context = defaultConfig().Context
+						other.Config.Output = defaultConfig().Output
+					}
+				}
+			}
+			if chat != nil && chat.Config.ProfileID == p.ID && len(oldProfile.ModelBudgets) > 0 {
+				chat.Config.Context = defaultConfig().Context
+				chat.Config.Output = defaultConfig().Output
+			}
 			p.KeyCipher = nil
 			delete(a.vault, p.ID)
 			p.Models = nil
+			p.SelectedModels = nil
+			p.ModelBudgets = nil
 		}
 		p.Name = name
 		p.BaseURL = cc.BaseURL
@@ -529,11 +573,16 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 				chat.Config.Model = ""
 			}
 			chat.Config.ProfileID = p.ID
-			if chat.Config.Model == "" && len(p.Models) > 0 {
+			if chat.Config.Model == "" && len(p.SelectedModels) > 0 {
+				chat.Config.Model = p.SelectedModels[0]
+				chat.Config = applySavedBudget(chat.Config, p)
+			} else if chat.Config.Model == "" && len(p.Models) > 0 {
 				chat.Config.Model = p.Models[0].ID
 			}
 		}
+		a.state.OnboardingPending = false
 		if err := a.saveLocked(); err != nil {
+			a.state.OnboardingPending = oldPending
 			*p = oldProfile
 			a.state.Profiles = a.state.Profiles[:oldCount]
 			if hadKey {
@@ -544,9 +593,13 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			if chat != nil {
 				chat.Config = oldConfig
 			}
+			for other, old := range oldOtherConfigs {
+				other.Config = old
+			}
 			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
 			return
 		}
+		a.invalidateOnboardingLocked()
 		writeJSON(w, 200, a.publicLocked())
 	})
 	mux.HandleFunc("/api/profile/delete", func(w http.ResponseWriter, r *http.Request) {
