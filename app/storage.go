@@ -65,7 +65,9 @@ type PublicState struct {
 }
 
 func defaultConfig() Config {
-	return Config{Workspace: installedWorkspace(), Reasoning: "light", Context: 8192, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native"}
+	// Only fresh state defaults to automatic ordinary file edits. Stored
+	// settings are decoded as-is, so explicit/legacy false remains false.
+	return Config{Workspace: installedWorkspace(), Reasoning: "light", Context: 8192, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native", AllowEdits: true}
 }
 func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
 func newState() *DiskState {
@@ -254,6 +256,7 @@ func (a *App) record(e Event) {
 	if e.Kind == "approval" {
 		e.Kind = "approval_history"
 		e.ID = ""
+		e.ReviewAvailable = false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -399,6 +402,9 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			return
 		}
 		a.syncChatLocked()
+		// If deleting the last chat creates a replacement blank, preserve
+		// its deliberate edit permission rather than silently granting more.
+		allowEdits := a.activeLocked().Config.AllowEdits
 		a.clearChatUndoLocked(req.ID)
 		for i, c := range a.state.Chats {
 			if c.ID == req.ID {
@@ -407,7 +413,9 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			}
 		}
 		if len(a.state.Chats) == 0 {
-			a.state.Chats = append(a.state.Chats, &Chat{ID: randomToken(), Title: "新对话", Config: defaultConfig(), Updated: time.Now().UnixMilli(), Events: []Event{}})
+			cfg := defaultConfig()
+			cfg.AllowEdits = allowEdits
+			a.state.Chats = append(a.state.Chats, &Chat{ID: randomToken(), Title: "新对话", Config: cfg, Updated: time.Now().UnixMilli(), Events: []Event{}})
 		}
 		if a.state.Active == req.ID {
 			a.loadChatLocked(a.state.Chats[0].ID)

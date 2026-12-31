@@ -23,13 +23,14 @@ import (
 )
 
 type Workspace struct {
-	root          string
-	maxChars      int
-	timeout       time.Duration
-	onUndo        func(UndoCandidate) string
-	choices       map[string]pendingEditChoices
-	taskPrompt    string
-	orderedRepair *orderedScriptRepair
+	root           string
+	maxChars       int
+	timeout        time.Duration
+	onUndo         func(UndoCandidate) string
+	reviewApproval func(op, path, detail string, review FileApprovalReview) bool
+	choices        map[string]pendingEditChoices
+	taskPrompt     string
+	orderedRepair  *orderedScriptRepair
 }
 type EditChange struct {
 	Old string `json:"old"`
@@ -1106,6 +1107,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 				return missing
 			}
 			if !approve("run_program", w.root, programDetail(program, a.Args)) {
+				if ctx.Err() != nil {
+					return "ERROR: cancelled before approval"
+				}
 				return "DENIED: program not approved"
 			}
 			resolved, updated, err := resolveProgram(w.root, a.Program)
@@ -1118,6 +1122,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 				return "ERROR: invalid command"
 			}
 			if !approve("run", w.root, a.Command) {
+				if ctx.Err() != nil {
+					return "ERROR: cancelled before approval"
+				}
 				return "DENIED: command not approved"
 			}
 			out, e = w.run(ctx, a.Command, progress)
@@ -1239,8 +1246,25 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 		if explicitAnchorResolved {
 			heading = "@@ 框架按用户明确指定的文件与章节唯一定位；请确认实际差异 @@\n" + heading
 		}
-		if (!allowEdits || forceChoiceApproval) && !approve(a.Op, a.Path, heading+detail) {
-			return "DENIED: edit not approved"
+		if !allowEdits || forceChoiceApproval {
+			var allowed bool
+			if w.reviewApproval != nil {
+				// Capture the already-checked actual old and proposed bytes. No
+				// later path read is needed to review the approval candidate.
+				reviewPath, err := filepath.Rel(w.root, path)
+				if err != nil {
+					reviewPath = a.Path
+				}
+				allowed = w.reviewApproval(a.Op, a.Path, heading+detail, FileApprovalReview{Path: filepath.ToSlash(reviewPath), Before: old, After: newText, Created: !existed})
+			} else {
+				allowed = approve(a.Op, a.Path, heading+detail)
+			}
+			if !allowed {
+				if ctx.Err() != nil {
+					return "ERROR: cancelled before approval"
+				}
+				return "DENIED: edit not approved"
+			}
 		}
 		// Re-resolve after approval to avoid editing a changed/outside path.
 		target, err := w.resolve(a.Path, a.Op == "write")
