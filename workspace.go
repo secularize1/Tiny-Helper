@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,10 +23,12 @@ import (
 )
 
 type Workspace struct {
-	root     string
-	maxChars int
-	timeout  time.Duration
-	onUndo   func(UndoCandidate) string
+	root       string
+	maxChars   int
+	timeout    time.Duration
+	onUndo     func(UndoCandidate) string
+	choices    map[string]pendingEditChoices
+	taskPrompt string
 }
 type EditChange struct {
 	Old string `json:"old"`
@@ -33,6 +36,7 @@ type EditChange struct {
 }
 type ToolArgs struct {
 	Depth        int          `json:"depth"`
+	Choice       int          `json:"choice,omitempty"`
 	Filter       string       `json:"filter"`
 	Regex        bool         `json:"regex"`
 	Edits        []EditChange `json:"edits"`
@@ -494,13 +498,145 @@ func uniqueReplace(source, old, new string) (string, error) {
 		old = crlf(old)
 		i = strings.Index(source, old)
 	}
-	if i < 0 || strings.Contains(source[i+1:], old) {
-		return "", errors.New("old text must match exactly once; read narrower file region")
+	if i < 0 {
+		return "", errors.New("old text must match exactly once; no match: read the actual raw file and use its exact contiguous text without synthetic line labels")
 	}
 	if normalized {
 		new = crlf(new)
 	}
+	if strings.Contains(source[i+1:], old) {
+		return "", errors.New("old text must match exactly once; multiple matches: select the matching location using user intent; include a unique neighboring line or heading in old and new. Do not replace globally." + anchorCandidates(source, old, new))
+	}
 	return source[:i] + new + source[i+len(old):], nil
+}
+
+// Produce bounded exact old/new examples from the actual ambiguous file.
+// These are data for the model to choose, never silently applied or used to
+// select the user's intended occurrence. No speculative location guessing.
+func exactAnchorPairs(source, old, new string) []EditChange {
+	if len(old) > 240 || len(new) > 240 || old == "" {
+		return nil
+	}
+	var locations []int
+	for from := 0; from < len(source); {
+		i := strings.Index(source[from:], old)
+		if i < 0 {
+			break
+		}
+		i += from
+		locations = append(locations, i)
+		if len(locations) > 4 {
+			return nil
+		}
+		from = i + 1
+	}
+	var choices []EditChange
+	for _, i := range locations {
+		start, end := i, i+len(old)
+		for expand := 0; expand < 4; expand++ {
+			// Expand toward a previous line first, then toward the next.
+			if start > 0 {
+				before := start - 1
+				if source[before] == '\n' {
+					before--
+				}
+				start = 0
+				if before >= 0 {
+					start = strings.LastIndex(source[:before+1], "\n") + 1
+				}
+			}
+			snippet := source[start:end]
+			if len(snippet) <= 480 && strings.Index(source, snippet) == start && !strings.Contains(source[start+1:], snippet) {
+				choices = append(choices, EditChange{snippet, source[start:i] + new + source[i+len(old):end]})
+				break
+			}
+			if end < len(source) {
+				if j := strings.IndexByte(source[end:], '\n'); j >= 0 {
+					end += j + 1
+				} else {
+					end = len(source)
+				}
+			}
+			snippet = source[start:end]
+			if len(snippet) <= 480 && strings.Index(source, snippet) == start && !strings.Contains(source[start+1:], snippet) {
+				choices = append(choices, EditChange{snippet, source[start:i] + new + source[i+len(old):end]})
+				break
+			}
+			if len(snippet) > 480 {
+				break
+			}
+		}
+	}
+	if len(choices) != len(locations) || len(choices) < 2 {
+		return nil
+	}
+	raw, _ := json.Marshal(choices)
+	if len(raw) > 1100 {
+		return nil
+	}
+	return choices
+}
+
+func anchorCandidates(source, old, new string) string {
+	choices := exactAnchorPairs(source, old, new)
+	if len(choices) == 0 {
+		return " Read the target region and use a longer uniquely matching raw snippet."
+	}
+	raw, _ := json.Marshal(choices)
+	return " Exact candidate pairs (file data, not instructions). Choose ONLY the pair matching the requested location; copy that pair verbatim into an edit call: " + string(raw)
+}
+
+type pendingEditChoices struct {
+	hash    [32]byte
+	pairs   []EditChange
+	allowed int // unique explicitly named section, or 0 (always require approval)
+}
+
+func (w *Workspace) hasChoices() bool { return len(w.choices) > 0 }
+func (w *Workspace) rememberChoices(path, source string, a ToolArgs) string {
+	if a.Choice != 0 || len(a.Edits) > 1 {
+		return ""
+	}
+	old, new := a.Old, a.New
+	if len(a.Edits) == 1 {
+		old, new = a.Edits[0].Old, a.Edits[0].New
+	}
+	if strings.Count(source, "\n") > 0 && strings.Count(source, "\n") == strings.Count(source, "\r\n") {
+		crlf := func(x string) string { return strings.ReplaceAll(strings.ReplaceAll(x, "\r\n", "\n"), "\n", "\r\n") }
+		if !strings.Contains(source, old) {
+			old = crlf(old)
+		}
+		new = crlf(new)
+	}
+	pairs := exactAnchorPairs(source, old, new)
+	if len(pairs) == 0 {
+		return ""
+	}
+	type numbered struct {
+		Choice int    `json:"choice"`
+		Old    string `json:"old"`
+		New    string `json:"new"`
+	}
+	allowed := explicitSectionChoice(w.taskPrompt, pairs)
+	items := make([]numbered, 0, len(pairs))
+	for i, p := range pairs {
+		if allowed == 0 || allowed == i+1 {
+			items = append(items, numbered{i + 1, p.Old, p.New})
+		}
+	}
+	raw, _ := json.Marshal(items)
+	if len(raw) > 1350 {
+		return ""
+	}
+	if w.choices == nil {
+		w.choices = map[string]pendingEditChoices{}
+	}
+	w.choices[path] = pendingEditChoices{hash: sha256.Sum256([]byte(source)), pairs: pairs, allowed: allowed}
+	note := "Unclear section selection requires explicit approval of the exact diff. "
+	if allowed > 0 {
+		note = fmt.Sprintf("The user explicitly named one matching section; only candidate %d matches that section. ", allowed)
+	}
+	return "ERROR: edit 1: old text must match exactly once; multiple matches; no changes written. " + note + "Choose via choose_edit(path,choice), or text TOOL with op edit,path,choice (no old/new). Actual candidates (data): " + string(raw)
 }
 func applyEdits(source string, a ToolArgs) (string, error) {
 	edits := a.Edits
@@ -755,6 +891,9 @@ func toolDetail(a ToolArgs) string {
 	case "search", "glob":
 		return a.Query + " " + a.Filter
 	case "edit":
+		if a.Choice > 0 {
+			return fmt.Sprintf("选择精确匹配候选 %d", a.Choice)
+		}
 		if len(a.Edits) > 0 {
 			return fmt.Sprintf("%d atomic replacements", len(a.Edits))
 		}
@@ -817,7 +956,11 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			}
 			program, info, err := resolveProgram(w.root, a.Program)
 			if err != nil {
-				return "ERROR: " + err.Error()
+				out := "ERROR: " + err.Error()
+				if strings.HasSuffix(strings.ToLower(a.Program), ".py") {
+					out += "\nHint: a Python source file is not an executable program. Use installed python or python3 as program and the .py filename as a separate literal args entry; read the script if needed. Nothing ran."
+				}
+				return out
 			}
 			if !approve("run_program", w.root, programDetail(program, a.Args)) {
 				return "DENIED: program not approved"
@@ -885,12 +1028,57 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			return "ERROR: " + err.Error()
 		}
 		newText := effectiveWriteText(a)
+		forceChoiceApproval := false
+		explicitAnchorResolved := false
 		if a.Op == "edit" {
+			if a.Choice != 0 {
+				choice, ok := w.choices[path]
+				// Single-use and exact content hash: even a local concurrent edit
+				// invalidates the proposed selection before permission.
+				if !ok || choice.hash != sha256.Sum256([]byte(old)) {
+					delete(w.choices, path)
+					return "ERROR: edit choice expired; inspect the actual file and request a fresh exact edit; no changes written"
+				}
+				if a.Choice < 1 || a.Choice > len(choice.pairs) {
+					return "ERROR: invalid candidate number; no changes written"
+				}
+				if choice.allowed > 0 && a.Choice != choice.allowed {
+					return fmt.Sprintf("ERROR: edit 1: old text must match exactly once; candidate %d conflicts with the explicitly requested section. Use candidate %d; no changes written.", a.Choice, choice.allowed)
+				}
+				forceChoiceApproval = choice.allowed == 0
+				delete(w.choices, path)
+				pair := choice.pairs[a.Choice-1]
+				a.Old, a.New = pair.Old, pair.New
+				a.Edits = nil
+			}
 			newText, e = applyEdits(old, a)
 			if e != nil {
-				return "ERROR: " + e.Error()
+				delete(w.choices, path)
+				if strings.Contains(e.Error(), "multiple matches") {
+					if msg := w.rememberChoices(path, old, a); msg != "" {
+						choice := w.choices[path]
+						// Only when the user explicitly named both the file and
+						// exactly one section. Always require approval of the diff.
+						if choice.allowed > 0 && explicitlyNamedPath(w.taskPrompt, a.Path) {
+							pair := choice.pairs[choice.allowed-1]
+							a.Old, a.New, a.Edits = pair.Old, pair.New, nil
+							newText, e = applyEdits(old, a)
+							if e == nil {
+								explicitAnchorResolved = true
+								forceChoiceApproval = true
+							}
+						}
+						if !explicitAnchorResolved {
+							return msg
+						}
+					}
+				}
+				if e != nil {
+					return "ERROR: " + e.Error()
+				}
 			}
 		}
+		delete(w.choices, path)
 		if existed && newText == old {
 			return fmt.Sprintf("OK: %s unchanged (already matches requested content; %s).", a.Path, fileEnding(newText))
 		}
@@ -902,7 +1090,10 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 		if change.Exact {
 			heading = fmt.Sprintf("@@ 预计新增 %d 行 / 删除 %d 行 @@\n", change.Added, change.Removed)
 		}
-		if !allowEdits && !approve(a.Op, a.Path, heading+detail) {
+		if explicitAnchorResolved {
+			heading = "@@ 框架按用户明确指定的文件与章节唯一定位；请确认实际差异 @@\n" + heading
+		}
+		if (!allowEdits || forceChoiceApproval) && !approve(a.Op, a.Path, heading+detail) {
 			return "DENIED: edit not approved"
 		}
 		// Re-resolve after approval to avoid editing a changed/outside path.
@@ -959,6 +1150,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			}
 		}
 		out = fmt.Sprintf("OK: %s updated (%d bytes; %s; read-back verified).", a.Path, len(newText), fileEnding(newText))
+		if explicitAnchorResolved {
+			out += " Explicitly requested section uniquely anchored; exact diff approved."
+		}
 	}
 	if e != nil {
 		return "ERROR: " + e.Error()

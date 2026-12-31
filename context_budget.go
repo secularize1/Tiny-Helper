@@ -64,6 +64,9 @@ func (b *contextBudget) tighten(rejectedEstimate int) {
 // A textual tool result looks like a user message to Chat Completions.
 // Distinguish it from a new turn using the actual preceding protocol message.
 func textResult(messages []Message, i int) bool {
+	if i >= 1 && messages[i].Role == "user" && strings.HasPrefix(messages[i].Content, runtimeReadbackPrefix) {
+		return true
+	}
 	if i < 1 || messages[i].Role != "user" || !strings.HasPrefix(messages[i].Content, "TOOL RESULT\n") || messages[i-1].Role != "assistant" {
 		return false
 	}

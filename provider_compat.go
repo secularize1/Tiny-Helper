@@ -12,6 +12,7 @@ import (
 // Scope it to one run: no probing or guessing based on provider/model names.
 type requestOptions struct {
 	noUsage, noParallel, noChoice, completionTokens, nonStreaming bool
+	scope                                                         turnScope
 }
 
 func (o requestOptions) body(c Config, msgs []Message) map[string]any {
@@ -30,7 +31,7 @@ func (o requestOptions) body(c Config, msgs []Message) map[string]any {
 		b["reasoning_effort"] = "xhigh"
 	}
 	if c.Mode == "native" {
-		b["tools"] = toolSchema
+		b["tools"] = o.scope.schema()
 		if !o.noChoice {
 			b["tool_choice"] = "auto"
 		}

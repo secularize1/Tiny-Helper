@@ -27,6 +27,20 @@ func validateProgramArgs(a ToolArgs) error {
 			return errors.New("program arguments cannot contain NUL")
 		}
 	}
+	// A common model error copies argv[0] into args again. For Python
+	// followed by a .py file or interpreter option, reject before approval;
+	// never silently alter arguments or execute a different command.
+	if len(a.Args) >= 2 {
+		base := func(x string) string {
+			return strings.ToLower(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(x, "\\", "/")), ".exe"))
+		}
+		program, first := base(a.Program), base(a.Args[0])
+		next := strings.ToLower(a.Args[1])
+		if strings.HasPrefix(program, "python") && program == first && (strings.HasSuffix(next, ".py") || next == "-c" || next == "-m") {
+			fixed, _ := json.Marshal(a.Args[1:])
+			return fmt.Errorf("duplicate Python interpreter as first args entry; nothing ran. program already names the executable; submit a new call with args %s (literal values, approval still required)", capText(string(fixed), 500))
+		}
+	}
 	if total > 12000 {
 		return errors.New("program arguments are too long")
 	}

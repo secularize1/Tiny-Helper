@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -191,7 +192,8 @@ func appWorkflowHint(c Config, prompt string, history []Message) string {
 	if strings.Contains(query, "继续") || strings.Contains(query, "命令行") || strings.Contains(query, "continue") {
 		for i := len(history) - 1; i >= 0; i-- {
 			if history[i].Role == "user" && !strings.HasPrefix(history[i].Content, "TOOL RESULT\n") {
-				query += " " + strings.ToLower(history[i].Content)
+				previous := strings.SplitN(history[i].Content, runtimeContextPrefix, 2)[0]
+				query += " " + strings.ToLower(previous)
 				break
 			}
 		}
@@ -199,7 +201,17 @@ func appWorkflowHint(c Config, prompt string, history []Message) string {
 	if strings.Contains(query, "blender") {
 		return " If asked to make a Blender artifact, no GUI is needed: write a bpy script, invoke blender with separate args [\"--background\",\"--python-exit-code\",\"1\",\"--python\",\"script.py\"]. For simple meshes use the working calls bpy.ops.mesh.primitive_plane_add(size=12) and bpy.ops.mesh.primitive_cube_add(size=1,location=(0,0,1)); set bpy.context.object.name and scale. Keep object mode and clear defaults once before building. Assert expected mesh objects exist; print names/count, save with bpy.ops.wm.save_as_mainfile(filepath=...), verify output. Fix actual errors with tools."
 	}
-	if strings.Contains(query, "ffmpeg") || strings.Contains(query, "python") || strings.Contains(query, "命令行") || strings.Contains(query, "终端") {
+	if strings.Contains(query, "python") || strings.Contains(query, ".py") {
+		interpreter := "python3"
+		if runtime.GOOS == "windows" {
+			interpreter = "python"
+		}
+		if c.Mode == "text" {
+			return strings.ReplaceAll(` For script tasks, read the local source if needed and run the installed interpreter with explicit arguments, e.g. TOOL {"op":"run","program":"python3","args":["script.py"]}. A file path alone is not a command. Fix actual errors when asked and confirm stdout; don't ask the user to paste an available local script.`, "python3", interpreter)
+		}
+		return strings.ReplaceAll(` For script tasks read the local source if needed and call run_program with program and args (example: python3, ["script.py"]; use installed interpreter) or workspace(op=run, command=exact shell string). A path alone is not a command. Fix actual errors when asked and confirm stdout; don't ask the user to paste an available local script.`, "python3", interpreter)
+	}
+	if strings.Contains(query, "ffmpeg") || strings.Contains(query, "命令行") || strings.Contains(query, "终端") {
 		return " For action requests, execute installed programs via literal program/args or shell tools (user approvals apply); verify stdout and files, rather than asking the user to run commands."
 	}
 	return ""
@@ -220,7 +232,7 @@ func explicitLocalActionRequest(prompt string) bool {
 			return false
 		}
 	}
-	for _, cue := range []string{"请用", "帮我", "保存为", "执行", "创建", "生成", "继续用命令行", "create ", "run ", "execute ", "save ", "build ", "make ", "read ", "edit ", "change ", "modify ", "list ", "find ", "读取", "修改", "查找", "写入", "列出"} {
+	for _, cue := range []string{"请用", "帮我", "保存为", "执行", "运行", "创建", "生成", "继续用命令行", "create ", "run ", "execute ", "save ", "build ", "make ", "read ", "edit ", "change ", "modify ", "list ", "find ", "读取", "修改", "查找", "写入", "列出"} {
 		if strings.Contains(p, cue) {
 			return true
 		}
@@ -294,3 +306,6 @@ func searchResultHandoff(reply string) bool {
 	}
 	return false
 }
+
+const commandRepairNative = ` Terminal call parameters were rejected; nothing ran. Use run_program with explicit program and a JSON args array (example python3 and ["script.py"]), or workspace with op run and a nonempty command string. Path is for file tools, not a command. Read an available script if you need its source, then execute the actual requested program (approval still required).`
+const commandRepairText = ` Terminal call parameters were rejected; nothing ran. Send one valid TOOL object, e.g. TOOL {"op":"run","program":"python3","args":["script.py"]} (illustrative only), or use op run with a nonempty command string. A path alone is for file tools. Use the requested command, never invent stdout; approval still required.`

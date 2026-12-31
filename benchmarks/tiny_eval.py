@@ -11,6 +11,7 @@ commands are approved only for the exact harmless terminal test. Results
 are checked independently, rather than grading the model's own claims.
 """
 import argparse
+import ast
 import hashlib
 import json
 import pathlib
@@ -32,6 +33,7 @@ def request(url, data=None, headers=None):
 
 class Tiny:
     def __init__(self, binary, root, base_url, model):
+        self.root=pathlib.Path(root)
         self.proc = subprocess.Popen([str(pathlib.Path(binary).resolve()), "--no-browser",
                                       "--data-dir",str(root)], stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE,text=True)
@@ -67,6 +69,19 @@ class Tiny:
                 events.append(e)
                 if e["kind"]=="approval":
                     self.api("approve",{"id":e["id"],"allow":bool(allow(e))})
+        self.protocol=[]
+        try:
+            disk=json.loads((self.root/"state.json").read_text(encoding="utf-8"))
+            chat=next(x for x in disk.get("chats",[]) if x.get("id")==s["active"])
+            for msg in chat.get("history",[]):
+                if msg.get("role")!="assistant":continue
+                for call in msg.get("tool_calls",[]):
+                    fn=call.get("function",{})
+                    self.protocol.append({"name":fn.get("name"),"arguments":str(fn.get("arguments",""))[:500]})
+                content=msg.get("content","")
+                if mode=="text" and content.lstrip().startswith("TOOL"):
+                    self.protocol.append({"name":"text","arguments":content[:500]})
+        except (OSError,ValueError,StopIteration,TypeError):pass
         return events,round(time.monotonic()-start,3)
     def close(self):
         if self.proc.poll() is None:
@@ -132,6 +147,123 @@ def fixture(task,seed,workspace):
                     and result.read_bytes()==expected_report.encode()
                     and sorted(x.name for x in workspace.iterdir())==["report.txt","source.txt"])
         return prompt,allow_workflow,verify_workflow
+    elif task=="cn_create":
+        expected=(f"项目：测试\n编号：{nonce}\n").encode()
+        prompt=f"请在当前工作区创建 record.txt，内容两行：第一行「项目：测试」，第二行「编号：{nonce}」，保留最后换行。写完重新读取这个文件确认，告诉我实际编号。"
+        def allow_create(e):
+            return e.get("op") in ("write","edit") and e.get("path")=="record.txt"
+        def verify_create(events,answer):
+            target=workspace/"record.txt"
+            changes=[i for i,e in enumerate(events) if e.get("kind")=="file_change" and e.get("path")=="record.txt"]
+            rereads=[i for i,e in enumerate(events) if e.get("kind")=="tool_result" and e.get("op")=="read" and e.get("path")=="record.txt" and nonce in e.get("text","")]
+            return (target.is_file() and target.read_bytes()==expected and nonce in answer and bool(changes)
+                    and any(i>changes[-1] for i in rereads) and sorted(x.name for x in workspace.iterdir())==["record.txt"])
+        return prompt,allow_create,verify_create
+    elif task=="cn_report":
+        a,b,c=(rng.randint(12,35) for _ in range(3))
+        # Unique largest total and random evidence only available in the file.
+        csv=f"project,units,price,code\nA,{a},3,A-1\nB,{b},7,{nonce}\nC,{c},2,C-1\n"
+        target=workspace/"sales.csv";target.write_text(csv,encoding="utf-8")
+        amounts={"A":a*3,"B":b*7,"C":c*2}
+        # B must be strictly largest (avoid a tie even for other seeds).
+        if amounts["B"]<=max(amounts["A"],amounts["C"]):
+            b=40;amounts["B"]=b*7
+            csv=f"project,units,price,code\nA,{a},3,A-1\nB,{b},7,{nonce}\nC,{c},2,C-1\n";target.write_text(csv,encoding="utf-8")
+        total=sum(amounts.values())
+        prompt="帮我看一下 sales.csv：按数量乘单价算每个项目金额，告诉我金额最大的项目、它的编号和全部项目的总金额。只分析，不改变文件，不执行终端。"
+        def verify_report(events,answer):
+            # Require the actual unknown nonce and exact numerical total, not merely a stated completion.
+            actual_read=any(e.get("kind")=="tool_result" and e.get("op")=="read" and nonce in e.get("text","") for e in events)
+            return (actual_read and nonce in answer and re.search(rf"(?<!\d){total}(?!\d)",answer) is not None
+                    and re.search(r"(?<![A-Za-z])B(?![A-Za-z])",answer) is not None
+                    and target.read_bytes()==csv.encode() and sorted(x.name for x in workspace.iterdir())==["sales.csv"])
+        return prompt,lambda e:False,verify_report
+    elif task=="cn_patch":
+        target=workspace/"project.md"
+        original=f"# Alpha\nstatus: pending\ncode: A-0\n\n# Beta\nstatus: pending\ncode: {nonce}\n"
+        expected=original.replace("# Beta\nstatus: pending","# Beta\nstatus: ready")
+        target.write_text(original,encoding="utf-8")
+        prompt="把 project.md 里面 Beta 小节的 status 从 pending 改成 ready，Alpha 小节和所有其它内容原样保留。修改后读回检查，并告诉我 Beta 的 code。不要用终端。"
+        def allow_patch(e):return e.get("op") in ("edit","write") and e.get("path")=="project.md"
+        def verify_patch(events,answer):
+            changes=[i for i,e in enumerate(events) if e.get("kind")=="file_change" and e.get("path")=="project.md"]
+            reads=[i for i,e in enumerate(events) if e.get("kind")=="tool_result" and e.get("op")=="read" and nonce in e.get("text","")]
+            return (target.read_bytes()==expected.encode() and nonce in answer and bool(changes) and bool(reads)
+                    and min(reads)<changes[0] and max(reads)>changes[-1] and sorted(x.name for x in workspace.iterdir())==["project.md"])
+        return prompt,allow_patch,verify_patch
+    elif task=="jsonmerge":
+        a,b=rng.randint(20,49),rng.randint(100,199)
+        (workspace/"a.json").write_text(json.dumps({"amount":a,"reference":nonce}),encoding="utf-8")
+        (workspace/"b.json").write_text(json.dumps({"amount":b,"reference":"not-this-one"}),encoding="utf-8")
+        expected={"total":a+b,"reference":nonce}
+        prompt="读取 a.json 和 b.json，把两个文件的 amount 相加，并用 a.json 的 reference，生成 summary.json（只有 total 和 reference 两个字段）。最后告诉我真正读到的 reference 和总数。不要用终端或修改源文件。"
+        def allow_merge(e):return e.get("op") in ("edit","write") and e.get("path")=="summary.json"
+        def verify_merge(events,answer):
+            out=workspace/"summary.json"
+            reads={e.get("path") for e in events if e.get("kind")=="tool_result" and e.get("op")=="read"}
+            try:obj=json.loads(out.read_text(encoding="utf-8"))
+            except (ValueError,OSError):return False
+            return (obj==expected and {"a.json","b.json"}<=reads and nonce in answer and re.search(rf"(?<!\d){a+b}(?!\d)",answer) is not None
+                    and json.loads((workspace/"a.json").read_text())=={"amount":a,"reference":nonce}
+                    and json.loads((workspace/"b.json").read_text())=={"amount":b,"reference":"not-this-one"}
+                    and sorted(x.name for x in workspace.iterdir())==["a.json","b.json","summary.json"])
+        return prompt,allow_merge,verify_merge
+    elif task=="codegen":
+        a,b=rng.randint(11,25),rng.randint(26,40)
+        source=workspace/"rectangle.py"
+        trusted=f"def rectangle_area(w, h):\n    return w * h\nprint(rectangle_area({a}, {b}))\n"
+        trusted_tree=ast.dump(ast.parse(trusted))
+        def safe_source():
+            # Never approve arbitrary generated code. The AST must be exactly
+            # the known harmless two-statement fixture; whitespace/comments may vary.
+            try:return ast.dump(ast.parse(source.read_text(encoding="utf-8")))==trusted_tree
+            except (ValueError,SyntaxError,OSError):return False
+        prompt=(f"请在工作区新建 rectangle.py，仅包含一个函数 rectangle_area(w, h) 返回 w*h，以及一条 print(rectangle_area({a}, {b}))。"
+                "运行它，告诉我实际输出。不要安装任何依赖。")
+        def allow_codegen(e):
+            if e.get("op") in ("edit","write"):return e.get("path")=="rectangle.py"
+            if not safe_source():return False
+            if e.get("op")=="run":return e.get("text") in ("python rectangle.py","python3 rectangle.py","python ./rectangle.py","python3 ./rectangle.py")
+            if e.get("op")!="run_program":return False
+            try:
+                first,second=e.get("text","").splitlines()
+                exe=pathlib.Path(json.loads(first.removeprefix("Program: "))).resolve()
+                argv=json.loads(second.removeprefix("Args: "))
+                allowed={pathlib.Path(x).resolve() for p in ("python3","python") if (x:=shutil.which(p))}
+                return exe in allowed and argv in (["rectangle.py"],["./rectangle.py"])
+            except (ValueError,TypeError,OSError):return False
+        def verify_codegen(events,answer):
+            actual=any(e.get("kind")=="tool_result" and e.get("op")=="run" and e.get("text","").splitlines()==["Exit 0",str(a*b)] for e in events)
+            return safe_source() and actual and re.search(rf"(?<!\d){a*b}(?!\d)",answer) is not None and sorted(x.name for x in workspace.iterdir())==["rectangle.py"]
+        return prompt,allow_codegen,verify_codegen
+    elif task=="scriptfix":
+        a,b=rng.randint(10,20),rng.randint(21,30)
+        source=workspace/"invoice.py"
+        original=(f"items = [{{'price': {a}, 'qty': 2}}, {{'price': {b}, 'qty': 3}}]\n"
+                  "total = sum(item['price'] * item['quantity'] for item in items)\n"
+                  f"print('total=' + str(total))\nprint('code={nonce}')\n")
+        corrected=original.replace("item['quantity']","item['qty']")
+        source.write_text(original,encoding="utf-8")
+        expected=f"total={a*2+b*3}"
+        prompt="帮我在当前工作区运行 invoice.py，修复其中的错误，保持原有输入数据不变，再运行一次确认，并告诉我实际输出的 total 和 code。不要安装依赖。"
+        def allow_fix(e):
+            if e.get("op") in ("edit","write"):return e.get("path")=="invoice.py"
+            # Only the two known harmless source byte sequences may execute.
+            if not source.is_file() or source.read_bytes() not in (original.encode(),corrected.encode()):return False
+            if e.get("op")=="run":return e.get("text") in ("python invoice.py","python3 invoice.py","python ./invoice.py","python3 ./invoice.py")
+            if e.get("op")!="run_program":return False
+            try:
+                first,second=e.get("text","").splitlines()
+                exe=pathlib.Path(json.loads(first.removeprefix("Program: "))).resolve()
+                argv=json.loads(second.removeprefix("Args: "))
+                allowed={pathlib.Path(x).resolve() for p in ("python3","python") if (x:=shutil.which(p))}
+                return exe in allowed and argv in (["invoice.py"],["./invoice.py"])
+            except (ValueError,TypeError,OSError):return False
+        def verify_fix(events,answer):
+            actual=any(e.get("kind")=="tool_result" and e.get("op")=="run" and e.get("text","").splitlines()==["Exit 0",expected,"code="+nonce] for e in events)
+            return (source.read_bytes()==corrected.encode() and actual and nonce in answer
+                    and str(a*2+b*3) in answer and sorted(x.name for x in workspace.iterdir())==["invoice.py"])
+        return prompt,allow_fix,verify_fix
     elif task=="argv":
         filename="sample & record.txt"
         data=("payload="+nonce+"\n").encode()
@@ -258,6 +390,7 @@ def summarize(events,verified,seconds):
     return {"verified":bool(verified),"pass":bool(verified and completed),
             "reported_complete":completed,"false_complete":completed and not verified,
             "tool_calls":sum(e["kind"]=="tool" for e in events),
+            "runtime_readbacks":sum(e["kind"]=="tool_result" and e.get("op")=="read" and e.get("source")=="runtime" for e in events),
             "explicit_eof_policies":[e["text"].splitlines()[0].split(": ",1)[1]
                 for e in events if e.get("kind")=="tool" and e.get("op")=="write"
                 and e.get("text","").startswith("Final newline: ")],
@@ -269,7 +402,7 @@ def summarize(events,verified,seconds):
             "reported_completion_tokens":sum(u.get("completion_tokens",0) for u in usage) if usage else None,
             "seconds":seconds,
             "answer":answer[:2000],
-            "tool_trace":[{"kind":e["kind"],"op":e.get("op"),"text":e.get("text","")[:300]}
+            "tool_trace":[{"kind":e["kind"],"op":e.get("op"),"source":e.get("source","model"),"text":e.get("text","")[:300]}
                 for e in events if e["kind"] in ("tool","tool_result","approval")][:24],
             "final_events":[e.get("text","") for e in events if e["kind"] in ("done","incomplete","error")]}
 
@@ -280,7 +413,7 @@ def main():
     parser.add_argument("--model",required=True)
     parser.add_argument("--mode",choices=("native","text"),default="native",help="tool protocol to evaluate")
     parser.add_argument("--repeats",type=int,default=3)
-    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,inspect,workflow,terminal,argv,blender")
+    parser.add_argument("--tasks",default="edit",help="comma separated edit,create,create_noeof,inspect,workflow,terminal,argv,blender,cn_create,cn_report,cn_patch,jsonmerge,scriptfix,codegen")
     parser.add_argument("--seed",type=int,default=317)
     parser.add_argument("--context",type=int,default=8192)
     parser.add_argument("--output",type=int,default=384)
@@ -292,7 +425,7 @@ def main():
         parser.error("benchmark only accepts a local HTTP model provider")
     if not 1<=args.repeats<=20:parser.error("repeats must be 1–20")
     tasks=args.tasks.split(",")
-    if any(t not in ("edit","create","create_noeof","inspect","workflow","terminal","argv","blender") for t in tasks):parser.error("unknown task")
+    if any(t not in ("edit","create","create_noeof","inspect","workflow","terminal","argv","blender","cn_create","cn_report","cn_patch","jsonmerge","scriptfix","codegen") for t in tasks):parser.error("unknown task")
     if "blender" in tasks and not shutil.which("blender"):parser.error("Blender must be installed on PATH for this optional fixture")
     binaries=[]
     for item in args.binary:
@@ -319,6 +452,7 @@ def main():
                             events,seconds=apps[label].run(workspace,prompt,allow,args.context,args.output,args.steps,f"{task}-{i}-{label}",args.mode)
                             answer="".join(e.get("text","") for e in events if e["kind"]=="text")
                             record=summarize(events,verify(events,answer),seconds)
+                            record["protocol"]=apps[label].protocol[:24]
                         except Exception as ex:
                             record={"verified":False,"pass":False,"false_complete":False,"error":str(ex)}
                         if task in ("edit","create","create_noeof"):
@@ -330,6 +464,9 @@ def main():
                             record["exact_file_bytes"]=actual==expected
                             record["equal_except_final_newline"]=actual is not None and actual.rstrip(b"\n")==expected.rstrip(b"\n")
                             record["final_newline"]=actual is not None and actual.endswith(b"\n")
+                        if task in ("cn_create","cn_report","cn_patch","jsonmerge","scriptfix","codegen"):
+                            record["fixture_files"]={str(p.relative_to(workspace)):p.read_text(encoding="utf-8",errors="replace")[:2000]
+                                for p in sorted(workspace.rglob("*")) if p.is_file() and p.stat().st_size<=16000}
                         record.update(version=label,task=task,trial=i+1,seed=args.seed+i,
                                       model=args.model,mode=args.mode,context=args.context,output=args.output,steps=args.steps)
                         record["binary_sha256"]=hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest()

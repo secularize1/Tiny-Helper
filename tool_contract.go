@@ -21,6 +21,12 @@ func decodeNativeCall(call Call) (ToolArgs, error) {
 		return decodeWorkspaceArgs([]byte(call.Function.Arguments))
 	case "edit_file":
 		return decodeToolArgs([]byte(call.Function.Arguments), "edit")
+	case "choose_edit":
+		a, e := decodeToolArgs([]byte(call.Function.Arguments), "edit")
+		if e == nil && a.Choice <= 0 {
+			return a, errors.New("choose_edit requires path and a positive candidate choice")
+		}
+		return a, e
 	case "write_file":
 		return decodeToolArgs([]byte(call.Function.Arguments), "write")
 	case "run_program":
@@ -57,6 +63,17 @@ func decodeToolArgs(raw []byte, forced string) (ToolArgs, error) {
 			return a, errors.New("function operation does not match the tool name")
 		}
 		a.Op = forced
+	}
+	if _, present := fields["choice"]; present {
+		if a.Op != "edit" || a.Choice < 1 || a.Choice > 4 || strings.TrimSpace(a.Path) == "" {
+			return a, errors.New("choice must be a positive numbered edit candidate with path")
+		}
+		for _, field := range []string{"old", "new", "edits", "text", "command", "program", "args", "final_newline"} {
+			if _, found := fields[field]; found {
+				return a, errors.New("candidate choice cannot be mixed with replacement text or commands")
+			}
+		}
+		return a, nil
 	}
 	hasString := func(m map[string]json.RawMessage, k string) bool {
 		v := m[k]
@@ -196,6 +213,7 @@ func uniqueToolKeys(raw []byte) error {
 type fileIssue struct {
 	path               string
 	repairable, denied bool
+	anchorFailure      bool
 	invalidAttempts    int
 }
 type mutationEvidence struct{ issues map[string]fileIssue }
@@ -234,7 +252,8 @@ func (m *mutationEvidence) record(a ToolArgs, result string, invalid bool) {
 	} else {
 		attempts = 0
 	}
-	m.issues[key] = fileIssue{path: path, repairable: invalid && key != "" && !denied, denied: denied, invalidAttempts: attempts}
+	anchor := a.Op == "edit" && strings.HasPrefix(result, "ERROR: edit ") && strings.Contains(result, "old text must match exactly once") && strings.Contains(result, "no changes written")
+	m.issues[key] = fileIssue{path: path, repairable: (invalid || anchor) && key != "" && !denied, denied: denied, anchorFailure: anchor, invalidAttempts: attempts}
 }
 func (m *mutationEvidence) pending() bool { return len(m.issues) > 0 }
 func (m *mutationEvidence) repeatedInvalid() bool {
@@ -255,6 +274,22 @@ func (m *mutationEvidence) canRepair() bool {
 	}
 	return repair
 }
+func (m *mutationEvidence) anchorFailure() bool {
+	for _, issue := range m.issues {
+		if issue.anchorFailure && issue.repairable {
+			return true
+		}
+	}
+	return false
+}
+func (m *mutationEvidence) argumentFailure() bool {
+	for _, issue := range m.issues {
+		if !issue.anchorFailure && issue.repairable {
+			return true
+		}
+	}
+	return false
+}
 func (m *mutationEvidence) summary() string {
 	paths := make([]string, 0, len(m.issues))
 	for _, issue := range m.issues {
@@ -269,27 +304,30 @@ func (m *mutationEvidence) summary() string {
 
 const repairInstruction = " A file tool rejected malformed arguments. Use edit_file(path,old,new) or edits pairs for exact replacement; text is only for write_file. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."
 
+const anchorRepairInstruction = " A precise edit was rejected because old must match exactly once. No bytes changed. This is not a global replacement limitation: if numbered candidates exist, select the matching number using choose_edit(path,choice), or text TOOL with op edit,path,choice. Otherwise read the raw target region and include a unique surrounding heading or neighboring line in both old and new, and preserve those context lines unchanged. Edit only the requested occurrence, never guess or replace every match. Correct the failed edit with the actual tool before answering."
+
 const repairTextInstruction = " A file tool rejected malformed arguments. Send TOOL with op edit, path, old and new (or edits pairs); text is only for write. No change occurred on rejection. Correct the requested action before answering; never claim a failed tool succeeded."
 
 // Repeating an unchanged missing-file read wastes model calls, not disk I/O.
 // A different tool or successful read resets the counter. Track the last
 // terminal command separately; never mark its nonzero exit as success.
 type workflowEvidence struct {
-	missing               string
-	misses                int
-	commandFailed         bool
-	scriptException       bool
-	calls                 int
-	succeeded             int
-	failed                int
-	lastFailed            bool
-	searchNeedsFollowup   bool
-	failedSignatures      map[string]int
-	deniedSignatures      map[string]bool
-	repeatedFailure       bool
-	failedInvocation      string
-	changedAfterException bool
-	unchangedRetries      int
+	missing                string
+	misses                 int
+	commandFailed          bool
+	commandArgumentFailure bool
+	scriptException        bool
+	calls                  int
+	succeeded              int
+	failed                 int
+	lastFailed             bool
+	searchNeedsFollowup    bool
+	failedSignatures       map[string]int
+	deniedSignatures       map[string]bool
+	repeatedFailure        bool
+	failedInvocation       string
+	changedAfterException  bool
+	unchangedRetries       int
 }
 
 const unchangedScriptFailure = "ERROR: unchanged command after Python traceback on stderr; correct the script before requesting another execution."
@@ -310,7 +348,7 @@ func (w workflowEvidence) deniedBefore(a ToolArgs) bool {
 	return w.deniedSignatures[actionSignature(a)]
 }
 
-func (w *workflowEvidence) record(a ToolArgs, result string) {
+func (w *workflowEvidence) record(a ToolArgs, result string, invalid ...bool) {
 	w.calls++
 	failed := strings.HasPrefix(result, "ERROR:") || strings.HasPrefix(result, "DENIED:") || (a.Op == "run" && !strings.HasPrefix(result, "Exit 0"))
 	w.lastFailed = failed
@@ -356,6 +394,7 @@ func (w *workflowEvidence) record(a ToolArgs, result string) {
 	}
 	if a.Op == "run" {
 		w.commandFailed = !strings.HasPrefix(result, "Exit 0")
+		w.commandArgumentFailure = len(invalid) > 0 && invalid[0]
 		if result == unchangedScriptFailure {
 			w.unchangedRetries++
 			return
@@ -377,4 +416,8 @@ func (w workflowEvidence) stuckSummary() string {
 		return "相同工具操作多次失败，已暂停重复执行；请先检查实际错误结果。"
 	}
 	return "同一文件连续不存在：" + capText(w.missing, 120) + "。已暂停重复读取；如需新建，请使用写入工具。"
+}
+
+func recoverableProgramLookup(a ToolArgs, result string) bool {
+	return a.Op == "run" && strings.HasPrefix(result, "ERROR:") && strings.Contains(result, "a Python source file is not an executable program")
 }
