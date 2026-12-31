@@ -91,6 +91,12 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 	dialogOwner.Store(uintptr(w.Window()))
 	defer dialogOwner.Store(0)
 	installDPIResize(uintptr(w.Window()))
+	// Verify the exact numeric version separately from the human-facing
+	// candidate label, while still requiring the expected rendered UI.
+	versionLabel := version
+	if releaseChannel == "candidate" {
+		versionLabel += " RC"
+	}
 	// CI starts the actual GUI executable in an otherwise empty directory.
 	passed := false
 	if smoke {
@@ -121,7 +127,7 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		w.Init(`window.addEventListener('DOMContentLoaded', async () => {
 		  try {
 		    for (let i=0;i<180;i++) {
-		      if (document.querySelector('#provider option') && document.querySelector('#version')?.textContent === ` + strconv.Quote(version) + `) {
+		      if (document.querySelector('#provider option') && document.querySelector('#version')?.dataset.version === ` + strconv.Quote(version) + ` && document.querySelector('#version')?.textContent === ` + strconv.Quote(versionLabel) + `) {
 		        const r=await fetch('/api/licenses',{headers:{'X-Tiny-Token':sessionStorage.getItem('tiny-token')||''}});
 		        const text=await r.text();
 		        const mark=document.querySelector('.brand-mark');
@@ -152,7 +158,7 @@ func launchUI(url, dir string, smoke bool, updateExit <-chan struct{}, receipt s
 		}
 		w.Init(`window.addEventListener('DOMContentLoaded', async () => {
 		  for (let i=0;i<180;i++) {
-		    if (document.querySelector('#provider option') && document.querySelector('#version')?.textContent === ` + strconv.Quote(version) + `) {
+		    if (document.querySelector('#provider option') && document.querySelector('#version')?.dataset.version === ` + strconv.Quote(version) + ` && document.querySelector('#version')?.textContent === ` + strconv.Quote(versionLabel) + `) {
 		      window.tinyUpdateReady(); return;
 		    }
 		    await new Promise(resolve=>setTimeout(resolve,100));
