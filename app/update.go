@@ -5,9 +5,7 @@ import (
 	"crypto/sha256"
 	"debug/pe"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -130,55 +128,6 @@ func allowedUpdateURL(u *url.URL) bool {
 	}
 	return false
 }
-func updateClient() *http.Client {
-	return &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || !allowedUpdateURL(req.URL) {
-			return errors.New("更新下载重定向不可信")
-		}
-		return nil
-	}}
-}
-func updateGET(ctx context.Context, c *http.Client, source string) (*http.Response, error) {
-	u, e := url.Parse(source)
-	if e != nil || !allowedUpdateURL(u) {
-		return nil, errors.New("更新地址不可信")
-	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-	if e != nil {
-		return nil, e
-	}
-	req.Header.Set("User-Agent", "Tiny-Helper/"+version)
-	if u.Hostname() == "api.github.com" {
-		req.Header.Set("Accept", "application/vnd.github+json")
-	} else {
-		req.Header.Set("Accept", "application/octet-stream")
-	}
-	r, e := c.Do(req)
-	if e != nil {
-		return nil, e
-	}
-	if r.StatusCode != http.StatusOK {
-		r.Body.Close()
-		return nil, fmt.Errorf("GitHub 更新请求 HTTP %d", r.StatusCode)
-	}
-	return r, nil
-}
-func fetchLatestUpdate(ctx context.Context, c *http.Client) (updateInfo, error) {
-	r, e := updateGET(ctx, c, releaseAPI)
-	if e != nil {
-		return updateInfo{}, e
-	}
-	defer r.Body.Close()
-	b, e := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
-	if e != nil || len(b) > 1<<20 {
-		return updateInfo{}, errors.New("更新元数据无效")
-	}
-	var release githubRelease
-	if e = json.Unmarshal(b, &release); e != nil {
-		return updateInfo{}, e
-	}
-	return releaseInfo(release, version)
-}
 func fileSHA(path string) (string, error) {
 	f, e := os.Open(path)
 	if e != nil {
@@ -213,45 +162,6 @@ func validateDownloadedUpdate(path string, u updateInfo) error {
 		return errors.New("更新文件不是桌面应用")
 	}
 	return nil
-}
-func stageUpdate(ctx context.Context, c *http.Client, target string, u updateInfo) (name string, err error) {
-	if !u.Available || u.Size < 1024 || u.Size > maxUpdateBytes || len(u.SHA256) != 64 {
-		return "", errors.New("更新信息无效")
-	}
-	r, e := updateGET(ctx, c, assetURL(u.Latest))
-	if e != nil {
-		return "", e
-	}
-	defer r.Body.Close()
-	if r.ContentLength >= 0 && r.ContentLength != u.Size {
-		return "", errors.New("更新下载大小不符")
-	}
-	f, e := os.CreateTemp(filepath.Dir(target), ".tinyhelper-update-*.tmp")
-	if e != nil {
-		return "", fmt.Errorf("无法写入当前 EXE 所在目录：%w", e)
-	}
-	name = f.Name()
-	defer func() {
-		if err != nil {
-			_ = f.Close()
-			_ = os.Remove(name)
-		}
-	}()
-	_, e = io.Copy(f, io.LimitReader(r.Body, u.Size+1))
-	if e == nil {
-		e = f.Sync()
-	}
-	closeErr := f.Close()
-	if e != nil {
-		return name, e
-	}
-	if closeErr != nil {
-		return name, closeErr
-	}
-	if e = validateDownloadedUpdate(name, u); e != nil {
-		return name, e
-	}
-	return name, nil
 }
 func validateReceipt(dir, path string) error {
 	if path == "" {
@@ -288,6 +198,70 @@ func writeUpdateReceipt(path string) error {
 	}
 	return ce
 }
+
+// Only official verified metadata is cached in memory, for the exact version
+// and SHA256 the user confirmed. Nothing partial is persisted between runs.
+// Internal dependency seam for actual local HTTP updater tests. Production
+// never receives these operations from API input; nil uses native behavior.
+type updateRuntime struct {
+	Client func() *http.Client
+	Target func() (string, error)
+	Launch func(updatePlan) error
+}
+
+func (a *App) updaterClient() *http.Client {
+	if a.updateRuntime != nil && a.updateRuntime.Client != nil {
+		return a.updateRuntime.Client()
+	}
+	return updateClient()
+}
+func (a *App) updaterTarget() (string, error) {
+	if a.updateRuntime != nil && a.updateRuntime.Target != nil {
+		return a.updateRuntime.Target()
+	}
+	return os.Executable()
+}
+func (a *App) launchUpdate(plan updatePlan) error {
+	if a.updateRuntime != nil && a.updateRuntime.Launch != nil {
+		return a.updateRuntime.Launch(plan)
+	}
+	return startNativeUpdate(plan)
+}
+
+type cachedUpdate struct {
+	Info    updateInfo
+	Checked time.Time
+}
+type updateProgress struct {
+	RequestID   string `json:"requestID,omitempty"`
+	Active      bool   `json:"active"`
+	Cancellable bool   `json:"cancellable"`
+	Phase       string `json:"phase"`
+	Received    int64  `json:"received"`
+	Total       int64  `json:"total"`
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"maxAttempts"`
+	Resuming    bool   `json:"resuming"`
+	RetryInMS   int64  `json:"retryInMS"`
+	Message     string `json:"message"`
+	Code        string `json:"code,omitempty"`
+}
+
+func updateFailure(w http.ResponseWriter, err error) {
+	e := updateErrorInfo(err)
+	status := 400
+	switch e.code {
+	case "network", "rate_limited", "http":
+		status = 502
+	case "cancelled", "release_changed":
+		status = 409
+	}
+	payload := map[string]any{"error": e.Error(), "code": e.code}
+	if e.retryAfter > 0 {
+		payload["retryAfter"] = int64((e.retryAfter + time.Second - 1) / time.Second)
+	}
+	writeJSON(w, status, payload)
+}
 func (a *App) updateAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		if !a.canUpdate {
@@ -296,67 +270,153 @@ func (a *App) updateAPI(mux *http.ServeMux) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		u, e := fetchLatestUpdate(ctx, updateClient())
+		client := a.updaterClient()
+		defer client.CloseIdleConnections()
+		u, e := fetchLatestUpdate(ctx, client)
 		if e != nil {
-			writeJSON(w, 502, map[string]string{"error": e.Error()})
+			updateFailure(w, e)
 			return
 		}
+		a.mu.Lock()
+		a.updateCache = &cachedUpdate{Info: u, Checked: time.Now()}
+		a.mu.Unlock()
 		writeJSON(w, 200, u)
+	})
+	mux.HandleFunc("/api/update/progress", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		p := a.updateProgress
+		a.mu.Unlock()
+		if p.Phase == "" {
+			p.Phase = "idle"
+		}
+		writeJSON(w, 200, p)
+	})
+	mux.HandleFunc("/api/update/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RequestID string `json:"requestID"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.mu.Lock()
+		can := a.updateCancel != nil && a.updateProgress.Active && a.updateProgress.Cancellable && req.RequestID != "" && req.RequestID == a.updateProgress.RequestID
+		if can {
+			a.updateProgress.Cancellable = false
+			a.updateProgress.Message = "正在取消更新"
+			a.updateCancel()
+		}
+		a.mu.Unlock()
+		writeJSON(w, 200, map[string]bool{"cancelled": can})
 	})
 	mux.HandleFunc("/api/update/apply", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Confirm bool   `json:"confirm"`
-			Version string `json:"version"`
-			SHA256  string `json:"sha256"`
+			Confirm   bool   `json:"confirm"`
+			Version   string `json:"version"`
+			SHA256    string `json:"sha256"`
+			RequestID string `json:"requestID"`
 		}
 		if !decode(w, r, &req) {
 			return
 		}
 		if !a.canUpdate || !req.Confirm {
-			writeJSON(w, 400, map[string]string{"error": "仅 Windows 桌面应用可在确认后更新"})
+			updateFailure(w, updateProblem("unsupported", "仅 Windows 桌面应用可在确认后更新"))
+			return
+		}
+		if req.RequestID == "" {
+			req.RequestID = randomToken()
+		}
+		if len(req.RequestID) > 128 || strings.ContainsAny(req.RequestID, "\r\n\x00") {
+			updateFailure(w, updateProblem("invalid_request", "更新任务编号无效"))
+			return
+		}
+		if newer, e := newerVersion(req.Version, version); e != nil || !newer || len(req.SHA256) != 64 || strings.ToLower(req.SHA256) != req.SHA256 {
+			updateFailure(w, updateProblem("release_changed", "更新版本已变化，请重新检查"))
+			return
+		}
+		if _, e := hex.DecodeString(req.SHA256); e != nil {
+			updateFailure(w, updateProblem("release_changed", "更新校验信息无效，请重新检查"))
 			return
 		}
 		a.mu.Lock()
 		if a.busy || a.closing || a.storePath == "" {
 			a.mu.Unlock()
-			writeJSON(w, 409, map[string]string{"error": "请先完成当前任务"})
+			writeJSON(w, 409, map[string]string{"error": "请先完成当前任务", "code": "busy"})
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), updateTotalTimeout)
+		defer cancel()
 		a.busy = true
+		a.updateCancel = cancel
+		a.updateProgress = updateProgress{RequestID: req.RequestID, Active: true, Cancellable: true, Phase: "checking", Message: "正在确认官方更新版本"}
 		dir := filepath.Dir(a.storePath)
+		var u updateInfo
+		if cache := a.updateCache; cache != nil && time.Since(cache.Checked) >= 0 && time.Since(cache.Checked) <= metadataFreshness && cache.Info.Current == version && cache.Info.Available && cache.Info.Latest == req.Version && cache.Info.SHA256 == req.SHA256 {
+			u = cache.Info
+		}
 		e := a.saveLocked()
 		a.mu.Unlock()
 		success := false
 		defer func() {
+			a.mu.Lock()
+			a.updateCancel = nil
 			if !success {
-				a.mu.Lock()
 				a.busy = false
-				a.mu.Unlock()
 			}
+			a.mu.Unlock()
 		}()
-		fail := func(e error) { writeJSON(w, 400, map[string]string{"error": e.Error()}) }
+		report := func(p updateProgress) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			p.RequestID = req.RequestID
+			p.Active = true
+			p.Cancellable = true
+			a.updateProgress = p
+		}
+		fail := func(err error) {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			ue := updateErrorInfo(err)
+			a.mu.Lock()
+			a.updateProgress.Active = false
+			a.updateProgress.Cancellable = false
+			a.updateProgress.Phase = "error"
+			if ue.code == "cancelled" {
+				a.updateProgress.Phase = "cancelled"
+			}
+			a.updateProgress.Message = ue.Error()
+			a.updateProgress.Code = ue.code
+			a.mu.Unlock()
+			updateFailure(w, ue)
+		}
 		if e != nil {
 			fail(e)
 			return
 		}
-		c := updateClient()
-		u, e := fetchLatestUpdate(r.Context(), c)
-		if e != nil {
-			fail(e)
-			return
+		client := a.updaterClient()
+		defer client.CloseIdleConnections()
+		if !u.Available {
+			u, e = fetchLatestUpdateProgress(ctx, client, report)
+			if e != nil {
+				fail(e)
+				return
+			}
 		}
 		if !u.Available || u.Latest != req.Version || u.SHA256 != req.SHA256 {
-			fail(errors.New("更新版本已变化，请重新检查"))
+			fail(updateProblem("release_changed", "更新版本已变化，请重新检查"))
 			return
 		}
-		target, e := os.Executable()
+		target, e := a.updaterTarget()
 		if e != nil {
 			fail(e)
 			return
 		}
 		target, e = filepath.EvalSymlinks(target)
 		if e != nil || !strings.EqualFold(filepath.Ext(target), ".exe") {
-			fail(errors.New("无法确认当前 EXE 路径"))
+			fail(updateProblem("local_io", "无法确认当前 EXE 路径"))
 			return
 		}
 		before, e := fileSHA(target)
@@ -364,7 +424,7 @@ func (a *App) updateAPI(mux *http.ServeMux) {
 			fail(e)
 			return
 		}
-		stage, e := stageUpdate(r.Context(), c, target, u)
+		stage, e := stageUpdateProgress(ctx, client, target, u, report)
 		if e != nil {
 			fail(e)
 			return
@@ -376,14 +436,28 @@ func (a *App) updateAPI(mux *http.ServeMux) {
 		}()
 		nonce := randomToken()
 		plan := updatePlan{Target: target, Stage: stage, Backup: filepath.Join(filepath.Dir(target), ".tinyhelper-backup-"+nonce+".tmp"), Receipt: filepath.Join(dir, ".tinyhelper-ready-"+nonce), Expected: u.SHA256, Original: before, Version: u.Latest, DataDir: dir, ParentPID: os.Getpid()}
-		if e = startNativeUpdate(plan); e != nil {
+		// Cancel and native handoff are serialized under the same lock. After the
+		// native process is started the user-confirmed update is committed; an
+		// HTTP disconnect must not delete the verified stage or interrupt rollback.
+		a.mu.Lock()
+		if ctx.Err() != nil || a.closing {
+			a.mu.Unlock()
+			fail(context.Canceled)
+			return
+		}
+		a.updateProgress.Phase = "restarting"
+		a.updateProgress.Cancellable = false
+		a.updateProgress.Message = "校验完成，正在启动安全更新"
+		e = a.launchUpdate(plan)
+		if e == nil {
+			success = true
+			a.closing = true
+		}
+		a.mu.Unlock()
+		if e != nil {
 			fail(e)
 			return
 		}
-		success = true
-		a.mu.Lock()
-		a.closing = true
-		a.mu.Unlock()
 		writeJSON(w, 200, map[string]bool{"restarting": true})
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
