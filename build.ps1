@@ -13,7 +13,7 @@ $out = Join-Path $PSScriptRoot 'dist\Tiny-Helper-Windows-x64'
 $release = Join-Path $PSScriptRoot 'dist\release'
 New-Item -ItemType Directory -Force -Path $out,$release | Out-Null
 $exe = Join-Path $release 'TinyHelper.exe'
-go build -buildvcs=false -trimpath '-ldflags=-s -w -H=windowsgui' -o $exe .
+go build -buildvcs=false -trimpath '-ldflags=-s -w -H=windowsgui' -o $exe ./app
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 if ($SmokeTest) {
     # Real GUI smoke test; only the EXE enters the new isolated directory.
@@ -69,7 +69,7 @@ Copy-Item (Join-Path $PSScriptRoot 'README.md') $out -Force
 Copy-Item (Join-Path $PSScriptRoot 'LICENSE') $out -Force
 $zip = Join-Path $PSScriptRoot 'dist\Tiny-Helper-Windows-x64.zip'
 Compress-Archive -Path (Join-Path $out 'TinyHelper.exe'),(Join-Path $out 'licenses'),(Join-Path $out 'README.md'),(Join-Path $out 'LICENSE') -DestinationPath $zip -Force
-$match = [regex]::Match((Get-Content -Raw (Join-Path $PSScriptRoot 'main.go')), '(?m)^const version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$')
+$match = [regex]::Match((Get-Content -Raw (Join-Path $PSScriptRoot 'app\main.go')), '(?m)^const version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$')
 if (-not $match.Success) { throw 'Invalid app version' }
 $version = $match.Groups[1].Value
 Set-Content -Path (Join-Path $release 'version.txt') -Value $version -Encoding ascii

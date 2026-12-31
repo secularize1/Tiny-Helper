@@ -1,17 +1,15 @@
 package main
 
 import (
-	"embed"
 	"fmt"
 	"io/fs"
 	"strings"
+
+	"tinyhelper"
 )
 
-// Keep third-party copyright and license notices available in the standalone
-// executable, not only in the optional ZIP or repository.
-//
-//go:embed LICENSE licenses/*.txt
-var licenseFiles embed.FS
+// Keep the root license and notices as the single source of truth.
+var licenseFiles = tinyhelper.NoticeFiles()
 
 func licenseBundle() string {
 	var b strings.Builder

@@ -26,10 +26,10 @@ import (
 	"time"
 )
 
-//go:embed index.html
+//go:embed web/index.html
 var page []byte
 
-//go:embed markdown-it.min.js
+//go:embed web/markdown-it.min.js
 var markdownJS []byte
 
 const version = "0.7.5"
