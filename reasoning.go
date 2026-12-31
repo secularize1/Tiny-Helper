@@ -32,6 +32,18 @@ func (w WireMessage) empty() bool {
 	return w.Role == "" && w.Content == "" && len(w.ToolCalls) == 0 && w.reasoningText() == ""
 }
 
+// Only the observed empty assistant envelope is harmless after finish.
+// Unknown reasoning payloads are not considered empty metadata.
+func (w WireMessage) footerMetadataOnly() bool {
+	emptyRaw := func(raw json.RawMessage) bool {
+		s := strings.TrimSpace(string(raw))
+		return s == "" || s == "null" || s == `""`
+	}
+	return (w.Role == "" || w.Role == "assistant") && w.Content == "" &&
+		w.ToolID == "" && len(w.ToolCalls) == 0 &&
+		emptyRaw(w.ReasoningContent) && emptyRaw(w.Reasoning)
+}
+
 // Some compatible providers put the literal <think> section in content
 // instead of a separate field. Only interpret it at the start of a response,
 // not later in prose or code. Tags may be split across network chunks.
