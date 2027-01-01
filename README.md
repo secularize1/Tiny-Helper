@@ -1,5 +1,7 @@
 # Tiny Helper
 
+简体中文 · [English](README.en.md)
+
 **让模型干活，而不是让框架消耗模型。**
 
 一个约 9 MB 的 Windows 本地 Agent（不含模型与系统 WebView2 Runtime）。无需插件，连接自己的大模型，让它操作文件、调用本地程序并完成真实工程。**对小模型友好，对大模型节省。**
