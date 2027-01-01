@@ -66,6 +66,9 @@ func TestDialogueDefaultWorkspaceLifecycle(t *testing.T) {
 	initial := a.publicLocked()
 	originalPath := initial.Config.Workspace
 	assertDatedWorkspace(t, def, originalPath)
+	if !initial.WorkspaceAuto {
+		t.Fatal("generated workspace display metadata missing")
+	}
 	sentinel := filepath.Join(originalPath, "keep.txt")
 	if e := os.WriteFile(sentinel, []byte("user work"), 0600); e != nil {
 		t.Fatal(e)
@@ -81,6 +84,9 @@ func TestDialogueDefaultWorkspaceLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	chosen := action(a, local, "/api/workspace/select", map[string]string{"chatID": initial.Active, "path": custom})
+	if chosen.WorkspaceAuto {
+		t.Fatal("explicit workspace mislabeled")
+	}
 	if !samePath(chosen.Config.Workspace, canonical) {
 		t.Fatalf("explicit project missing: got %q, canonical %q, selected %q", chosen.Config.Workspace, canonical, custom)
 	}
@@ -256,5 +262,29 @@ func TestAutomaticWorkspaceRejectsDateLinkOrBlockingFile(t *testing.T) {
 	entries, e := os.ReadDir(outside)
 	if e != nil || len(entries) != 0 {
 		t.Fatal("wrote outside date directory", entries, e)
+	}
+}
+
+func TestAutoDialogueWorkspaceDisplay(t *testing.T) {
+	c := &Chat{ID: "fixture"}
+	p := chatWorkspacePrefix(c.ID)
+	for _, tc := range []struct {
+		name           string
+		explicit, want bool
+	}{
+		{p, false, true}, {p + "-2", false, true}, {p + "-32", false, true},
+		{p + "-33", false, false}, {p + "-01", false, false}, {p, true, false},
+		{chatWorkspacePrefix("different"), false, false}, {"Project", false, false},
+	} {
+		c.Config.Workspace = filepath.Join("root", "2027-01-01", tc.name)
+		c.WorkspaceExplicit = tc.explicit
+		if got := autoDialogueWorkspace(c); got != tc.want {
+			t.Errorf("%s explicit=%v: %v", tc.name, tc.explicit, got)
+		}
+	}
+	c.Config.Workspace = filepath.Join("root", "not-a-date", p)
+	c.WorkspaceExplicit = false
+	if autoDialogueWorkspace(c) {
+		t.Fatal("ordinary directory mislabeled")
 	}
 }

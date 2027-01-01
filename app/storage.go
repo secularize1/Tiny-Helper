@@ -70,6 +70,7 @@ type PublicState struct {
 	Active            string          `json:"active"`
 	Config            Config          `json:"config"`
 	WorkspaceError    string          `json:"workspaceError,omitempty"`
+	WorkspaceAuto     bool            `json:"workspaceAuto,omitempty"`
 	Events            []Event         `json:"events"`
 	Busy              bool            `json:"busy"`
 	RunID             string          `json:"runID,omitempty"`
@@ -259,6 +260,7 @@ func (a *App) publicLocked() PublicState {
 	if c := a.activeLocked(); c != nil {
 		p.Config = safeConfig(normalizeConfig(c.Config))
 		p.WorkspaceError = c.WorkspaceError
+		p.WorkspaceAuto = autoDialogueWorkspace(c)
 		if profile := a.profileLocked(p.Config.ProfileID); profile != nil {
 			// Managed budgets belong to the connection+model, not a stale
 			// snapshot in an older conversation. Conflicting legacy budgets

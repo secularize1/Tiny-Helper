@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -104,8 +105,7 @@ func createChatWorkspace(path, id string, updated int64) (string, error) {
 	if e != nil || !os.SameFile(dateInfo, opened) {
 		return "", errors.New("日期目录已变更")
 	}
-	hash := sha256.Sum256([]byte(id))
-	prefix := fmt.Sprintf("chat-%x", hash[:10])
+	prefix := chatWorkspacePrefix(id)
 	for attempt := 1; attempt <= 32; attempt++ {
 		name := prefix
 		if attempt > 1 {
@@ -142,6 +142,33 @@ func createChatWorkspace(path, id string, updated int64) (string, error) {
 		return real, nil
 	}
 	return "", errors.New("无法生成唯一工作区")
+}
+
+// This is presentation metadata only; it neither grants access nor creates
+// or relocates a directory. Explicitly selected folders keep their own name.
+func chatWorkspacePrefix(id string) string {
+	hash := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("chat-%x", hash[:10])
+}
+
+func autoDialogueWorkspace(c *Chat) bool {
+	if c == nil || c.WorkspaceExplicit || c.ID == "" || c.Config.Workspace == "" {
+		return false
+	}
+	path := filepath.Clean(c.Config.Workspace)
+	if _, err := time.Parse("2006-01-02", filepath.Base(filepath.Dir(path))); err != nil {
+		return false
+	}
+	name, prefix := filepath.Base(path), chatWorkspacePrefix(c.ID)
+	if name == prefix {
+		return true
+	}
+	if !strings.HasPrefix(name, prefix+"-") {
+		return false
+	}
+	suffix := strings.TrimPrefix(name, prefix+"-")
+	n, err := strconv.Atoi(suffix)
+	return err == nil && n >= 2 && n <= 32 && strconv.Itoa(n) == suffix
 }
 
 // Seed only unused and unselected conversations. An old implicit shared
