@@ -107,13 +107,15 @@ func catalogHas(models []ModelInfo, id string) bool {
 	}
 	return false
 }
-func modelBudgetFor(id string, models []ModelInfo, large bool) (ModelBudget, error) {
+
+// A newly selected model uses the local target budget, independent of
+// the previous model's settings. These targets do not declare provider
+// capability: known metadata and the output reservation still limit them.
+func modelBudgetFor(id string, models []ModelInfo) (ModelBudget, error) {
 	c := defaultConfig()
 	c.Model = id
-	if large {
-		c.Context = maxContextTokens
-		c.Output = maxOutputTokens
-	}
+	c.Context = maxContextTokens
+	c.Output = maxOutputTokens
 	c, err := applyModelCaps(c, models)
 	return ModelBudget{c.Context, c.Output}, err
 }
@@ -123,6 +125,50 @@ func cloneBudgets(old map[string]ModelBudget) map[string]ModelBudget {
 		m[k] = v
 	}
 	return m
+}
+
+// Recover a useful model-specific budget from legacy chat snapshots only
+// if they agree. Older profiles allowed chat-local budgets: conflicting
+// explicit settings must not become a single global overwrite.
+func (a *App) savedModelBudgetLocked(profileID, model string, exclude *Chat) (budget ModelBudget, found, conflict bool) {
+	for _, chat := range a.state.Chats {
+		if chat == exclude || chat.Config.ProfileID != profileID || chat.Config.Model != model {
+			continue
+		}
+		c := normalizeConfig(chat.Config)
+		next := ModelBudget{c.Context, c.Output}
+		if found && budget != next {
+			return budget, true, true
+		}
+		budget, found = next, true
+	}
+	return budget, found, false
+}
+func (a *App) initializeLegacyBudgetsLocked() {
+	legacy := map[string]*Profile{}
+	conflicts := map[string]map[string]bool{}
+	for _, p := range a.state.Profiles {
+		if p.ModelBudgets == nil {
+			p.ModelBudgets = map[string]ModelBudget{}
+			legacy[p.ID] = p
+			conflicts[p.ID] = map[string]bool{}
+		}
+	}
+	for _, chat := range a.state.Chats {
+		p := legacy[chat.Config.ProfileID]
+		id := chat.Config.Model
+		if p == nil || id == "" || conflicts[p.ID][id] {
+			continue
+		}
+		c := normalizeConfig(chat.Config)
+		b := ModelBudget{c.Context, c.Output}
+		if old, ok := p.ModelBudgets[id]; ok && old != b {
+			delete(p.ModelBudgets, id)
+			conflicts[p.ID][id] = true
+		} else {
+			p.ModelBudgets[id] = b
+		}
+	}
 }
 func applySavedBudget(c Config, p *Profile) Config {
 	c.Protocol = effectiveProtocol(p.Protocol)
@@ -134,6 +180,19 @@ func applySavedBudget(c Config, p *Profile) Config {
 		return n
 	}
 	return normalizeConfig(c)
+}
+
+// Apply when a model identity has just changed, not when restoring an
+// existing saved chat. Ordinary profile selection must share onboarding's
+// defaults, including manual/unknown models that have no budget entry yet.
+func applyNewModelBudget(c Config, p *Profile, id string) Config {
+	c.Model = id
+	if _, ok := p.ModelBudgets[id]; !ok {
+		if b, e := modelBudgetFor(id, p.Models); e == nil {
+			c.Context, c.Output = b.Context, b.Output
+		}
+	}
+	return applySavedBudget(c, p)
 }
 func (a *App) onboardingReadyLocked() bool {
 	return a.state.OnboardingPending && len(a.state.Profiles) == 0 && !a.busy && !a.closing
@@ -286,7 +345,7 @@ func (a *App) manualOnboarding(w http.ResponseWriter, r *http.Request) {
 func (a *App) commitOnboardingLocked(w http.ResponseWriter, in onboardingConnection, models []ModelInfo, selected []string, active string) {
 	budgets := map[string]ModelBudget{}
 	for _, id := range selected {
-		b, e := modelBudgetFor(id, models, true)
+		b, e := modelBudgetFor(id, models)
 		if e != nil {
 			onboardingError(w, 400, e.Error())
 			return
@@ -371,18 +430,17 @@ func (a *App) selectProfileModels(w http.ResponseWriter, r *http.Request) {
 	oldConfig := chat.Config
 	for _, id := range ids {
 		if _, ok := budgets[id]; !ok {
-			b, e := modelBudgetFor(id, p.Models, false)
+			b, e := modelBudgetFor(id, p.Models)
 			if e != nil {
 				onboardingError(w, 400, e.Error())
 				return
 			}
-			if chat.Config.ProfileID == p.ID && chat.Config.Model == id {
-				c, e := applyModelCaps(normalizeConfig(chat.Config), p.Models)
-				if e != nil {
-					onboardingError(w, 400, e.Error())
-					return
-				}
-				b = ModelBudget{c.Context, c.Output}
+			if saved, found, conflict := a.savedModelBudgetLocked(p.ID, id, nil); conflict {
+				// The selected model remains usable; its existing chats keep
+				// independent settings instead of acquiring a shared entry.
+				continue
+			} else if found {
+				b = saved
 			}
 			budgets[id] = b
 		}
@@ -390,8 +448,7 @@ func (a *App) selectProfileModels(w http.ResponseWriter, r *http.Request) {
 	p.SelectedModels = ids
 	p.ModelBudgets = budgets
 	if chat.Config.ProfileID == p.ID && (chat.Config.Model == "" || (catalogHas(p.Models, chat.Config.Model) && !includesModel(ids, chat.Config.Model))) {
-		chat.Config.Model = ids[0]
-		chat.Config = applySavedBudget(chat.Config, p)
+		chat.Config = applyNewModelBudget(chat.Config, p, ids[0])
 	}
 	if e := a.saveLocked(); e != nil {
 		p.SelectedModels = oldSelected

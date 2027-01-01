@@ -27,7 +27,7 @@ type pendingFileReview struct {
 // Caller holds a.mu and already registered the exact pending decision ID.
 // Existing read/write limits (2 MiB for each version) still apply.
 func (a *App) registerPendingReviewLocked(ctx context.Context, id, op string, deadline time.Time, candidate *FileApprovalReview) bool {
-	if candidate == nil || (op != "write" && op != "edit") || !a.busy || a.closing || a.runID == "" || a.state == nil || a.state.Active == "" || ctx.Err() != nil || len(candidate.Before) > 2<<20 || len(candidate.After) > 2<<20 {
+	if candidate == nil || (op != "write" && op != "edit") || !a.busy || a.closing || a.runID == "" || a.state == nil || a.workingChatIDLocked() == "" || ctx.Err() != nil || len(candidate.Before) > 2<<20 || len(candidate.After) > 2<<20 {
 		return false
 	}
 	if a.pendingReviews == nil {
@@ -35,7 +35,7 @@ func (a *App) registerPendingReviewLocked(ctx context.Context, id, op string, de
 	}
 	a.pendingReviews[id] = pendingFileReview{
 		candidate: *candidate,
-		chatID:    a.state.Active, runID: a.runID, ctx: ctx, deadline: deadline,
+		chatID:    a.workingChatIDLocked(), runID: a.runID, ctx: ctx, deadline: deadline,
 	}
 	return true
 }
@@ -52,7 +52,7 @@ func (a *App) approvalReviewAPI(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	review, exists := a.pendingReviews[req.ID]
 	active := exists && a.pending[req.ID] != nil && a.busy && !a.closing && a.state != nil &&
-		a.runID == review.runID && a.state.Active == review.chatID &&
+		a.runID == review.runID && a.workingChatIDLocked() == review.chatID && a.state.Active == review.chatID &&
 		review.ctx.Err() == nil && time.Now().Before(review.deadline)
 	a.mu.Unlock()
 	if !active {

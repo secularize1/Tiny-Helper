@@ -15,7 +15,11 @@ func usableInstallWorkspace(path string) string {
 	if filepath.Dir(path) == path {
 		return ""
 	}
-	info, e := os.Stat(path)
+	real, e := filepath.EvalSymlinks(path)
+	if e != nil || !filepath.IsAbs(real) || filepath.Dir(real) == real {
+		return ""
+	}
+	info, e := os.Stat(real)
 	if e != nil || !info.IsDir() {
 		return ""
 	}
@@ -41,7 +45,7 @@ func createDefaultWorkspace(candidates ...string) string {
 // Only seed a completely unused dialog. Never replace a chosen workspace
 // or switch an existing chat's directory under the user/model.
 func seedInstallWorkspace(c *Chat, path string) {
-	if c != nil && c.Config.Workspace == "" && len(c.Events) == 0 && len(c.History) == 0 {
+	if c != nil && c.Config.Workspace == "" && !c.WorkspaceExplicit && len(c.Events) == 0 && len(c.History) == 0 {
 		c.Config.Workspace = usableInstallWorkspace(path)
 	}
 }

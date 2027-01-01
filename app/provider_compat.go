@@ -17,8 +17,9 @@ type requestOptions struct {
 	noUsage, noParallel, noChoice, completionTokens, nonStreaming bool
 	scope                                                         turnScope
 	skillReference                                                bool
-	outputCeiling                                                 int // learned once from an explicit pre-response validation rejection
-	configuredOutput                                              int // desired budget attached to request metrics only
+	outputCeiling                                                 int  // learned once from an explicit pre-response validation rejection
+	configuredOutput                                              int  // desired budget attached to request metrics only
+	requestBudget                                                 *int // per-turn bound on actual API attempts; nil for standalone callers
 }
 
 func (o requestOptions) body(c Config, msgs []Message) map[string]any {
@@ -250,8 +251,16 @@ func (e *outputSettingsError) Error() string {
 }
 func (e *outputSettingsError) Unwrap() error { return e.cause }
 
+var errModelRequestBudget = errors.New("model request safety limit reached")
+
 func (a *App) completionWithOptions(ctx context.Context, c Config, msgs []Message, emit func(Event), opts *requestOptions) (Message, *Usage, string, error) {
 	for attempt := 0; ; attempt++ {
+		if opts.requestBudget != nil {
+			if *opts.requestBudget <= 0 {
+				return Message{}, nil, "", errModelRequestBudget
+			}
+			*opts.requestBudget--
+		}
 		// Keep the run's configured context reserve and saved budget untouched.
 		// The actual request, metrics, response bounds and deadline all use
 		// the learned effective output ceiling for this run only.

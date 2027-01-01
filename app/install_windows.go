@@ -54,10 +54,11 @@ func installedWorkspace() string {
 }
 
 // Run only during normal application startup (not uninstall or unit tests).
-func ensureDefaultWorkspace() {
-	if registeredWorkspace() == "" {
-		_ = createDefaultWorkspace(defaultWorkspaceCandidates()...)
+func ensureDefaultWorkspace() string {
+	if path := registeredWorkspace(); path != "" {
+		return path
 	}
+	return createDefaultWorkspace(defaultWorkspaceCandidates()...)
 }
 
 // The installer/uninstaller uses this presence mutex to request that the

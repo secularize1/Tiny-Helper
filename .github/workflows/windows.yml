@@ -1,7 +1,7 @@
 name: Windows build
 on:
   push:
-    branches: [main, release/1.0.0-candidate] # candidate branch CI only; omit this change from main
+    branches: [main, release/1.0.0-rc2] # RC2 build-only; keep main publishing gate
   workflow_dispatch:
 permissions:
   contents: read
@@ -72,7 +72,12 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Tiny-Helper-Release --dir release
           cd release
           version=$(tr -d '\r\n' < version.txt)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Legacy publication permits only unsigned 0.x development builds.
+          # Stable releases require a separate trusted signing and verification handoff.
+          if [[ ! "$version" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Blocked: formal releases require an approved signed release workflow." >&2
+            exit 1
+          fi
           tag="v$version"
           tr -d '\r' < SHA256SUMS.txt > checksum.txt
           [[ "$(wc -l < checksum.txt)" == 2 ]]

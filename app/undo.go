@@ -51,7 +51,7 @@ func (a *App) registerUndo(workspace string, c UndoCandidate) string {
 	if !c.Existed || c.AfterInfo == nil || !c.AfterInfo.Mode().IsRegular() || len(c.Before) > maxUndoBytes {
 		return ""
 	}
-	chat := a.activeLocked()
+	chat := a.workingChatLocked()
 	if chat == nil {
 		return ""
 	}

@@ -244,7 +244,7 @@ func (a *App) checkpoint(history, current []Message, contextTokens int, final bo
 	defer a.mu.Unlock()
 	a.history = trimOldTurns(append(append([]Message{}, history...), snapshot...), contextTokens)
 	a.syncChatLocked()
-	if chat := a.activeLocked(); chat != nil {
+	if chat := a.workingChatLocked(); chat != nil {
 		chat.InFlight = !final
 		chat.Recovery = append([]string(nil), recovery...)
 		if final {

@@ -21,21 +21,22 @@ type Profile struct {
 	KeyCipher      []byte                 `json:"keyCipher,omitempty"`
 	Models         []ModelInfo            `json:"models,omitempty"`
 	SelectedModels []string               `json:"selectedModels,omitempty"`
-	ModelBudgets   map[string]ModelBudget `json:"modelBudgets,omitempty"`
+	ModelBudgets   map[string]ModelBudget `json:"modelBudgets"`
 }
 type Chat struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	Updated         int64     `json:"updated"`
-	Config          Config    `json:"config"`
-	Events          []Event   `json:"events"`
-	History         []Message `json:"history,omitempty"`
-	CompactedGroups []string  `json:"compactedGroups,omitempty"`
-	Project         string    `json:"project,omitempty"`
-	Provider        string    `json:"provider,omitempty"`
-	Mode            string    `json:"mode,omitempty"`
-	InFlight        bool      `json:"inFlight,omitempty"`
-	Recovery        []string  `json:"recovery,omitempty"`
+	ID                string    `json:"id"`
+	Title             string    `json:"title"`
+	Updated           int64     `json:"updated"`
+	Config            Config    `json:"config"`
+	WorkspaceExplicit bool      `json:"workspaceExplicit,omitempty"` // includes an intentional empty selection
+	Events            []Event   `json:"events"`
+	History           []Message `json:"history,omitempty"`
+	CompactedGroups   []string  `json:"compactedGroups,omitempty"`
+	Project           string    `json:"project,omitempty"`
+	Provider          string    `json:"provider,omitempty"`
+	Mode              string    `json:"mode,omitempty"`
+	InFlight          bool      `json:"inFlight,omitempty"`
+	Recovery          []string  `json:"recovery,omitempty"`
 }
 type DiskState struct {
 	OnboardingPending bool       `json:"onboardingPending"`
@@ -70,6 +71,7 @@ type PublicState struct {
 	Events            []Event         `json:"events"`
 	Busy              bool            `json:"busy"`
 	RunID             string          `json:"runID,omitempty"`
+	RunChatID         string          `json:"runChatID,omitempty"`
 	UndoIDs           []string        `json:"undoIDs,omitempty"`
 	View              ViewPrefs       `json:"view"`
 }
@@ -77,7 +79,7 @@ type PublicState struct {
 func defaultConfig() Config {
 	// Only fresh state defaults to automatic ordinary file edits. Stored
 	// settings are decoded as-is, so explicit/legacy false remains false.
-	return Config{Protocol: protocolChat, Workspace: installedWorkspace(), Reasoning: "light", Context: 8192, Output: 1024, Steps: 8, ToolChars: 5000, Timeout: 120, Mode: "native", AllowEdits: true}
+	return Config{Protocol: protocolChat, Reasoning: "light", Context: 8192, Output: 1024, Steps: defaultToolCallLimit, ToolChars: 5000, Timeout: 120, Mode: "native", AllowEdits: true}
 }
 func safeConfig(c Config) Config { c.APIKey = ""; c.BaseURL = ""; c.ChatID = ""; return c }
 func newState() *DiskState {
@@ -155,14 +157,29 @@ func (a *App) loadStore(dir string) error {
 			chat.Recovery = nil
 		}
 	}
+	a.initializeLegacyBudgetsLocked()
 	if a.chatLocked(a.state.Active) == nil {
 		a.state.Active = a.state.Chats[0].ID
 	}
-	seedInstallWorkspace(a.activeLocked(), installedWorkspace())
+	for _, chat := range a.state.Chats {
+		seedInstallWorkspace(chat, a.defaultWorkspace)
+	}
 	a.loadChatLocked(a.state.Active)
 	return a.saveLocked()
 }
 func (a *App) activeLocked() *Chat { return a.chatLocked(a.state.Active) }
+
+// UI selection is not run ownership. All working history/checkpoint/undo and
+// approval mutations during a run must target the pinned originating chat.
+func (a *App) workingChatIDLocked() string {
+	if a.runChatID != "" {
+		return a.runChatID
+	}
+	return a.state.Active
+}
+func (a *App) workingChatLocked() *Chat { return a.chatLocked(a.workingChatIDLocked()) }
+func (a *App) navigationLocked() bool   { return a.closing || (a.busy && a.runChatID == "") }
+
 func (a *App) chatLocked(id string) *Chat {
 	for _, c := range a.state.Chats {
 		if c.ID == id {
@@ -185,6 +202,11 @@ func (a *App) loadChatLocked(id string) {
 		return
 	}
 	a.state.Active = id
+	if a.runChatID != "" {
+		// The single execution slot retains its private working history even
+		// while the user browses another conversation.
+		return
+	}
 	a.streamText.Reset()
 	a.streamChat, a.streamKind = "", ""
 	a.history = append([]Message(nil), c.History...)
@@ -193,7 +215,7 @@ func (a *App) loadChatLocked(id string) {
 	a.mode = c.Mode
 }
 func (a *App) syncChatLocked() {
-	c := a.activeLocked()
+	c := a.workingChatLocked()
 	if c == nil {
 		return
 	}
@@ -224,7 +246,7 @@ func (a *App) saveLocked() error {
 	return e
 }
 func (a *App) publicLocked() PublicState {
-	p := PublicState{OnboardingPending: a.state.OnboardingPending, Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID, View: normalizeViewPrefs(a.state.View)}
+	p := PublicState{OnboardingPending: a.state.OnboardingPending, Profiles: []PublicProfile{}, Chats: []ChatSummary{}, Active: a.state.Active, Events: []Event{}, Busy: a.busy, RunID: a.runID, RunChatID: a.runChatID, View: normalizeViewPrefs(a.state.View)}
 	for _, r := range a.state.Profiles {
 		p.Profiles = append(p.Profiles, PublicProfile{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, Protocol: effectiveProtocol(r.Protocol), HasKey: a.vault[r.ID] != "", KeySaved: len(r.KeyCipher) > 0 && a.vault[r.ID] != "", Models: r.Models, SelectedModels: r.SelectedModels, ModelBudgets: r.ModelBudgets})
 	}
@@ -236,8 +258,8 @@ func (a *App) publicLocked() PublicState {
 		p.Config = safeConfig(normalizeConfig(c.Config))
 		if profile := a.profileLocked(p.Config.ProfileID); profile != nil {
 			// Managed budgets belong to the connection+model, not a stale
-			// snapshot in an older conversation. Legacy profiles have no
-			// budget map and keep their original chat-specific settings.
+			// snapshot in an older conversation. Conflicting legacy budgets
+			// remain chat-specific and have no shared entry.
 			p.Config = applySavedBudget(p.Config, profile)
 		}
 		p.Events = append(p.Events, c.Events...)
@@ -287,7 +309,7 @@ func (a *App) record(e Event) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	c := a.activeLocked()
+	c := a.workingChatLocked()
 	if c == nil {
 		return
 	}
@@ -340,7 +362,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/chat/new", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.busy {
+		if a.navigationLocked() {
 			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
 			return
 		}
@@ -349,8 +371,9 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		if c := a.activeLocked(); c != nil {
 			cfg = safeConfig(c.Config)
 		}
+		cfg.Workspace = "" // inherit model settings, not the prior project directory
 		chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: cfg, Events: []Event{}}
-		seedInstallWorkspace(chat, installedWorkspace())
+		seedInstallWorkspace(chat, a.defaultWorkspace)
 		a.state.Chats = append(a.state.Chats, chat)
 		a.loadChatLocked(chat.ID)
 		a.saveResponse(w)
@@ -364,7 +387,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.busy {
+		if a.navigationLocked() {
 			writeJSON(w, 409, map[string]string{"error": "任务进行中"})
 			return
 		}
@@ -442,7 +465,9 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		if len(a.state.Chats) == 0 {
 			cfg := defaultConfig()
 			cfg.AllowEdits = allowEdits
-			a.state.Chats = append(a.state.Chats, &Chat{ID: randomToken(), Title: "新对话", Config: cfg, Updated: time.Now().UnixMilli(), Events: []Event{}})
+			chat := &Chat{ID: randomToken(), Title: "新对话", Config: cfg, Updated: time.Now().UnixMilli(), Events: []Event{}}
+			seedInstallWorkspace(chat, a.defaultWorkspace)
+			a.state.Chats = append(a.state.Chats, chat)
 		}
 		if a.state.Active == req.ID {
 			a.loadChatLocked(a.state.Chats[0].ID)
@@ -461,28 +486,49 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.busy || (cfg.ChatID != "" && cfg.ChatID != a.state.Active) {
+		if a.navigationLocked() || (cfg.ChatID != "" && cfg.ChatID != a.state.Active) {
 			writeJSON(w, 409, map[string]string{"error": "任务进行中或对话已切换"})
 			return
 		}
 		if chat := a.activeLocked(); chat != nil {
 			next := safeConfig(c)
+			// The active request has already captured Config. Workspace
+			// changes still require the dedicated, idle-only selection route.
+			if a.busy && next.Workspace != chat.Config.Workspace {
+				writeJSON(w, 409, map[string]string{"error": "请在任务结束后修改工作区"})
+				return
+			}
 			p := a.profileLocked(next.ProfileID)
 			var oldBudgets map[string]ModelBudget
 			budgetChanged := false
 			if p != nil && p.ModelBudgets != nil && next.Model != "" {
-				if old, ok := p.ModelBudgets[next.Model]; ok && old != (ModelBudget{next.Context, next.Output}) {
+				b := ModelBudget{next.Context, next.Output}
+				old, ok := p.ModelBudgets[next.Model]
+				changed := ok && old != b
+				if !ok {
+					other, found, conflict := a.savedModelBudgetLocked(p.ID, next.Model, chat)
+					// Preserve legacy chat-local settings that disagreed at
+					// migration. Explicit updates to an already managed model
+					// still update its shared model budget.
+					changed = !conflict && (!found || other == b)
+				}
+				if changed {
 					oldBudgets = p.ModelBudgets
 					p.ModelBudgets = cloneBudgets(oldBudgets)
-					p.ModelBudgets[next.Model] = ModelBudget{next.Context, next.Output}
+					p.ModelBudgets[next.Model] = b
 					budgetChanged = true
 				}
 			}
 			if next != chat.Config || budgetChanged {
 				old := chat.Config
+				oldExplicit := chat.WorkspaceExplicit
+				if next.Workspace != old.Workspace {
+					chat.WorkspaceExplicit = true
+				}
 				chat.Config = next
 				if err := a.saveLocked(); err != nil {
 					chat.Config = old
+					chat.WorkspaceExplicit = oldExplicit
 					if budgetChanged {
 						p.ModelBudgets = oldBudgets
 					}
@@ -540,7 +586,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			return
 		}
 		if p == nil {
-			p = &Profile{ID: randomToken()}
+			p = &Profile{ID: randomToken(), ModelBudgets: map[string]ModelBudget{}}
 			a.state.Profiles = append(a.state.Profiles, p)
 		}
 		oldProfile := *p
@@ -575,7 +621,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			delete(a.vault, p.ID)
 			p.Models = nil
 			p.SelectedModels = nil
-			p.ModelBudgets = nil
+			p.ModelBudgets = map[string]ModelBudget{}
 		}
 		p.Name = name
 		p.BaseURL = cc.BaseURL
@@ -600,10 +646,9 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			chat.Config.ProfileID = p.ID
 			chat.Config.Protocol = p.Protocol
 			if chat.Config.Model == "" && len(p.SelectedModels) > 0 {
-				chat.Config.Model = p.SelectedModels[0]
-				chat.Config = applySavedBudget(chat.Config, p)
+				chat.Config = applyNewModelBudget(chat.Config, p, p.SelectedModels[0])
 			} else if chat.Config.Model == "" && len(p.Models) > 0 {
-				chat.Config.Model = p.Models[0].ID
+				chat.Config = applyNewModelBudget(chat.Config, p, p.Models[0].ID)
 			}
 		}
 		a.state.OnboardingPending = false

@@ -228,10 +228,13 @@ func (a *App) selectWorkspaceAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": "对话或工作区已变更，请重新选择"})
 		return
 	}
-	if path != old {
+	if path != old || !chat.WorkspaceExplicit {
+		oldExplicit := chat.WorkspaceExplicit
 		chat.Config.Workspace = path
+		chat.WorkspaceExplicit = true
 		if err := a.saveLocked(); err != nil {
 			chat.Config.Workspace = old
+			chat.WorkspaceExplicit = oldExplicit
 			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
 			return
 		}

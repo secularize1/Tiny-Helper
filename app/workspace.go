@@ -1121,6 +1121,9 @@ func (w *Workspace) executeWithProgress(ctx context.Context, a ToolArgs, allowEd
 			if strings.TrimSpace(a.Command) == "" || len(a.Command) > 12000 {
 				return "ERROR: invalid command"
 			}
+			if result, ok := w.readOnlyShellQuery(ctx, a.Command); ok {
+				return result
+			}
 			if !approve("run", w.root, a.Command) {
 				if ctx.Err() != nil {
 					return "ERROR: cancelled before approval"

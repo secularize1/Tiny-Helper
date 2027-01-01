@@ -56,7 +56,7 @@ type Config struct {
 	Mode       string `json:"mode"`
 	Context    int    `json:"context"`
 	Output     int    `json:"output"`
-	Steps      int    `json:"steps"`
+	Steps      int    `json:"steps"` // admitted model tool requests per user turn
 	ToolChars  int    `json:"toolChars"`
 	Timeout    int    `json:"timeout"`
 	AllowEdits bool   `json:"allowEdits"`
@@ -108,6 +108,8 @@ type Event struct {
 	ProfileID       string          `json:"profileID,omitempty"`
 	Usage           *Usage          `json:"usage,omitempty"`
 	Metrics         *RequestMetrics `json:"metrics,omitempty"`
+	ToolLimit       int             `json:"toolLimit,omitempty"`
+	SkippedTools    int             `json:"skippedTools,omitempty"`
 	Estimate        int             `json:"estimate,omitempty"`
 	Removed         int             `json:"removed,omitempty"`
 	Change          *FileChange     `json:"change,omitempty"`
@@ -145,11 +147,13 @@ type App struct {
 	trustedCommands      map[string]bool
 	cancel               context.CancelFunc
 	runID                string
+	runChatID            string // Pins run-owned working state while the selected chat changes.
 	client               *http.Client
 	streamIdleTimeout    time.Duration // zero uses the fixed production read-idle limit
 	state                *DiskState
 	vault                map[string]string
 	storePath            string
+	defaultWorkspace     string // validated app-wide startup default for fresh conversations
 	lastSave             time.Time
 	lastSaveSize         int64
 	streamText           strings.Builder
@@ -200,6 +204,17 @@ func cleanConfig(c Config) (Config, error) {
 	return normalizeConfig(c), nil
 }
 
+// Tool requests are counted separately from model iterations and physical
+// API attempts (including compatibility retries). Both safety guards are
+// finite, even when a user chooses the largest tool budget.
+const (
+	defaultToolCallLimit = 128
+	maxToolCallLimit     = 512
+	extraModelIterations = 16
+	extraModelRequests   = 32
+)
+const toolBudgetNotRun = "NOT RUN: this model tool request exceeded the per-turn tool call budget; no operation was started. Review actual results before continuing."
+
 // Local chat settings remain usable before any provider is configured.
 func normalizeConfig(c Config) Config {
 	if c.Protocol == "" {
@@ -219,7 +234,7 @@ func normalizeConfig(c Config) Config {
 	if c.Output > c.Context/2 {
 		c.Output = c.Context / 2
 	}
-	c.Steps = clamp(c.Steps, 8, 1, 100)
+	c.Steps = clamp(c.Steps, defaultToolCallLimit, 1, maxToolCallLimit)
 	c.ToolChars = clamp(c.ToolChars, 5000, 500, 24000)
 	c.Timeout = clamp(c.Timeout, 120, 5, 900)
 	return c
@@ -698,7 +713,7 @@ func (a *App) approvalWithReviewTimeout(ctx context.Context, emit func(Event), o
 	a.mu.Lock()
 	// Scope repeat approval to this exact command, chat, provider and
 	// workspace, only until the process exits. No wildcard or shell-wide grant.
-	scope := fmt.Sprintf("%q|%q|%q|%q|%q", a.state.Active, a.provider, op, path, detail)
+	scope := fmt.Sprintf("%q|%q|%q|%q|%q", a.workingChatIDLocked(), a.provider, op, path, detail)
 	if (op == "run" || op == "run_program") && a.trustedCommands[scope] {
 		a.mu.Unlock()
 		emit(Event{Kind: "status", Text: "复用本对话相同命令的授权"})
@@ -768,7 +783,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 	resetHistory := len(a.history) > 0 && (a.project != project || a.provider != provider || a.mode != c.Mode)
 	if a.project != project || a.provider != provider || a.mode != c.Mode {
 		a.history = nil
-		if chat := a.activeLocked(); chat != nil {
+		if chat := a.workingChatLocked(); chat != nil {
 			chat.CompactedGroups = nil
 		}
 		a.project = project
@@ -777,7 +792,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 	}
 	history := append([]Message(nil), a.history...)
 	var replayMarks map[string]bool
-	if chat := a.activeLocked(); chat != nil {
+	if chat := a.workingChatLocked(); chat != nil {
 		replayMarks = replayMarkSet(chat.CompactedGroups)
 	}
 	var replayPolicy replayAuto
@@ -824,7 +839,15 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 		// Reserve the optional schema in first-request estimation; actual usage still calibrates.
 		budget.limit -= (len(calculatorSchema)+2)/3 + 48
 	}
-	providerOptions := requestOptions{scope: scope, skillReference: chosenSkill != nil}
+	toolLimit := clamp(c.Steps, defaultToolCallLimit, 1, maxToolCallLimit)
+	toolSteps := 0
+	modelIterationLimit := toolLimit + extraModelIterations
+	requestsRemaining := toolLimit + extraModelRequests
+	providerOptions := requestOptions{scope: scope, skillReference: chosenSkill != nil, requestBudget: &requestsRemaining}
+	emit(Event{Kind: "tool_budget", ToolLimit: toolLimit})
+	budgetIncomplete := func(skipped int) {
+		emit(Event{Kind: "incomplete", Text: fmt.Sprintf("已达到本轮模型工具步数上限（%d/%d）；%d 个超预算工具请求未执行。可继续任务或调整上限，请核对实际结果。", toolSteps, toolLimit, skipped)})
+	}
 	if chosenSkill != nil && c.Mode == "native" {
 		budget.limit -= (len(skillReferenceSchema)+2)/3 + 40
 	}
@@ -879,12 +902,18 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 			current = append(current, Message{Role: "assistant", Content: capText(reply.Content, 24000) + "\n\n[Response interrupted; incomplete tool calls were not executed.]"})
 		}
 	}
-	for step := 0; step < c.Steps; step++ {
+	for step := 0; step < modelIterationLimit; step++ {
 		if ctx.Err() != nil {
 			return
 		}
 		providerOptions.scope.choiceAvailable = workspace != nil && workspace.hasChoices() && !scope.noWrites
 		hint := applicationHint + scope.hint()
+		if toolSteps >= toolLimit {
+			// Give the model a final response opportunity after exactly
+			// exhausting the tool budget; extra requested tools will be
+			// recorded as unexecuted rather than silently dispatched.
+			hint += " The tool call budget for this user turn is exhausted. Do not request more tools. Give an honest final status based on the actual results; explicitly identify unfinished work."
+		}
 		if chosenSkill != nil && c.Mode == "text" {
 			hint += skillReferenceTextHint
 		}
@@ -952,7 +981,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 			return
 		}
 		rawEstimate := estimate(msgs, c.Mode)
-		label := fmt.Sprintf("推理 · 第 %d 轮", step+1)
+		label := fmt.Sprintf("推理 · 第 %d 次推理循环", step+1)
 		if budget.scale > 1000 {
 			label += " · 预算已校准"
 		}
@@ -990,6 +1019,10 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 			}
 			if e != nil {
 				rememberPartial(reply)
+				if ctx.Err() == nil && errors.Is(e, errModelRequestBudget) {
+					emit(Event{Kind: "incomplete", Text: "已达到独立模型请求安全上限；任务尚未最终确认，请核对已完成的操作后继续。"})
+					return
+				}
 				if ctx.Err() == nil {
 					event := Event{Kind: "error", Text: e.Error()}
 					var outputErr *outputSettingsError
@@ -1021,6 +1054,13 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 			if tool {
 				group := []Message{reply, {Role: "user", Content: "TOOL RESULT\n" + recoveryUnknown}}
 				note := recoveryLabel(args, c.APIKey)
+				if toolSteps >= toolLimit {
+					group[1].Content = "TOOL RESULT\n" + toolBudgetNotRun
+					current = append(current, group...)
+					emit(Event{Kind: "tool_budget_skipped", SkippedTools: 1})
+					budgetIncomplete(1)
+					return
+				}
 				if !saveGroup(group, []string{note + "：结果未知"}) {
 					return
 				}
@@ -1029,7 +1069,8 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 				if displayOp == "" {
 					displayOp, displayDetail = "invalid", "工具参数无效，未执行"
 				}
-				emit(Event{Kind: "tool", Op: displayOp, Path: args.Path, Text: displayDetail})
+				toolSteps++
+				emit(Event{Kind: "tool", Op: displayOp, Path: args.Path, Source: "model", Text: displayDetail})
 				blocked := scope.block(args)
 				if blocked != "" {
 					out = blocked
@@ -1084,14 +1125,14 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 		}
 		if len(reply.ToolCalls) == 0 || c.Mode != "native" {
 			if c.Mode == "text" && explicitLocalWork && !textProseRetry && textMarkerInProse(reply.Content) &&
-				(workflowCheck.calls == 0 || workflowCheck.lastFailed) && step+1 < c.Steps && ctx.Err() == nil && finish != "length" {
+				(workflowCheck.calls == 0 || workflowCheck.lastFailed) && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" {
 				textProseRetry = true
 				textFormatRepair = true
 				emit(Event{Kind: "verification", Text: "兼容工具格式不正确，未执行；尝试输出一个有效工具请求。"})
 				continue
 			}
 			if explicitLocalWork && workflowCheck.searchNeedsFollowup && searchResultHandoff(reply.Content) {
-				if !lookupCorrectionUsed && step+1 < c.Steps && ctx.Err() == nil && finish != "length" {
+				if !lookupCorrectionUsed && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" {
 					lookupCorrectionUsed = true
 					emit(Event{Kind: "verification", Text: "搜索结果只有匹配行，继续读取命中的文件以核对请求的信息。"})
 					continue
@@ -1101,7 +1142,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 				return
 			}
 			if workspace != nil && workspace.orderedRepair.pending() && !workflowCheck.commandFailed {
-				if !orderedCorrectionUsed && len(workflowCheck.deniedSignatures) == 0 && step+1 < c.Steps && ctx.Err() == nil && finish != "length" && !readbackRefused(reply.Content) {
+				if !orderedCorrectionUsed && len(workflowCheck.deniedSignatures) == 0 && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" && !readbackRefused(reply.Content) {
 					orderedCorrectionUsed = true
 					emit(Event{Kind: "verification", Text: "尚未完成用户明确要求的执行顺序；尝试补足实际运行核验。仍须正常审批。"})
 					continue
@@ -1111,7 +1152,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 				return
 			}
 			if evidence.pending() {
-				if evidence.canRepair() && !correctionUsed && step+1 < c.Steps && ctx.Err() == nil && finish != "length" {
+				if evidence.canRepair() && !correctionUsed && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" {
 					correctionUsed = true
 					notice := "文件修改参数有误，未写入磁盘；尝试纠正一次。"
 					if evidence.anchorFailure() {
@@ -1125,12 +1166,12 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 				return
 			}
 			if workflowCheck.commandFailed {
-				if explicitLocalWork && workflowCheck.commandArgumentFailure && !commandCorrectionUsed && step+1 < c.Steps && ctx.Err() == nil && finish != "length" {
+				if explicitLocalWork && workflowCheck.commandArgumentFailure && !commandCorrectionUsed && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" {
 					commandCorrectionUsed = true
 					emit(Event{Kind: "verification", Text: "终端调用参数无效，未执行；尝试按结构化程序参数重新调用。"})
 					continue
 				}
-				if fixInScope && workflowCheck.scriptException && !scriptCorrectionUsed && step+1 < c.Steps && ctx.Err() == nil && finish != "length" {
+				if fixInScope && workflowCheck.scriptException && !scriptCorrectionUsed && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" {
 					scriptCorrectionUsed = true
 					emit(Event{Kind: "verification", Text: "脚本异常，尝试修正一次；重新执行仍需用户授权。"})
 					continue
@@ -1145,7 +1186,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 				return
 			}
 			if requireReadback && len(readback.pending) > 0 {
-				if !readbackCorrectionUsed && step+1 < c.Steps && ctx.Err() == nil && finish != "length" && !readbackRefused(reply.Content) {
+				if !readbackCorrectionUsed && step+1 < modelIterationLimit && ctx.Err() == nil && finish != "length" && !readbackRefused(reply.Content) {
 					readbackCorrectionUsed = true
 					emit(Event{Kind: "verification", Text: "已实际写入；为完成用户要求的独立读回，框架只读核验已修改的文件。"})
 					current = append(current, readback.verify(ctx, workspace, emit)...)
@@ -1162,7 +1203,7 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 				return
 			}
 			if explicitLocalWork && workflowCheck.calls == 0 {
-				if !noToolCorrectionUsed && localCapabilityHandoff(reply.Content) && step+1 < c.Steps && ctx.Err() == nil && finish != "length" {
+				if !noToolCorrectionUsed && localCapabilityHandoff(reply.Content) && step+1 < modelIterationLimit && toolSteps < toolLimit && ctx.Err() == nil && finish != "length" {
 					noToolCorrectionUsed = true
 					emit(Event{Kind: "verification", Text: "尚未调用本地工具，尝试执行一次。"})
 					continue
@@ -1183,13 +1224,23 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 		// including those never executed. The live model still gets actual results.
 		group := []Message{reply}
 		notes := make([]string, len(reply.ToolCalls))
+		admitted := min(len(reply.ToolCalls), toolLimit-toolSteps)
+		skipped := len(reply.ToolCalls) - admitted
 		for i, call := range reply.ToolCalls {
 			args, _ := decodeNativeCall(call)
 			notes[i] = recoveryLabel(args, c.APIKey) + "：尚未执行"
-			group = append(group, Message{Role: "tool", ToolID: call.ID, Content: recoveryNotRun})
+			out := recoveryNotRun
+			if i >= admitted {
+				out = toolBudgetNotRun
+				notes[i] = recoveryLabel(args, c.APIKey) + "：超出工具步数预算，未执行"
+			}
+			group = append(group, Message{Role: "tool", ToolID: call.ID, Content: out})
+		}
+		if skipped > 0 {
+			emit(Event{Kind: "tool_budget_skipped", SkippedTools: skipped})
 		}
 		var lastSignature, lastOutcome string
-		for i, call := range reply.ToolCalls {
+		for i, call := range reply.ToolCalls[:admitted] {
 			if ctx.Err() != nil {
 				break
 			}
@@ -1205,7 +1256,8 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 			if displayOp == "" {
 				displayOp, displayDetail = "invalid", "工具参数无效，未执行"
 			}
-			emit(Event{Kind: "tool", Op: displayOp, Path: args.Path, Text: displayDetail})
+			toolSteps++
+			emit(Event{Kind: "tool", Op: displayOp, Path: args.Path, Source: "model", Text: displayDetail})
 			blocked := scope.block(args)
 			if blocked != "" {
 				out = blocked
@@ -1251,6 +1303,10 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 		if ctx.Err() != nil {
 			return
 		}
+		if skipped > 0 {
+			budgetIncomplete(skipped)
+			return
+		}
 		if scopeDenied >= 3 {
 			emit(Event{Kind: "incomplete", Text: "模型多次请求用户明确禁止的操作，已停止；未执行这些操作。"})
 			return
@@ -1265,17 +1321,17 @@ func (a *App) run(ctx context.Context, c Config, prompt string, emit func(Event)
 		}
 	}
 	if evidence.pending() {
-		current = append(current, Message{Role: "assistant", Content: "Tool step budget reached with incomplete file operations; verify before continuing."})
-		emit(Event{Kind: "incomplete", Text: evidence.summary() + " 已达到本轮工具步数上限。"})
+		current = append(current, Message{Role: "assistant", Content: "Model request safety limit reached with incomplete file operations; verify before continuing."})
+		emit(Event{Kind: "incomplete", Text: evidence.summary() + " 已达到独立模型请求安全上限。"})
 		return
 	}
 	if workflowCheck.commandFailed {
-		current = append(current, Message{Role: "assistant", Content: "Tool step budget reached after a failed command. Inspect the actual result before continuing."})
-		emit(Event{Kind: "incomplete", Op: "run", Text: "达到本轮工具步数上限，最近一次终端命令仍未成功。"})
+		current = append(current, Message{Role: "assistant", Content: "Model request safety limit reached after a failed command. Inspect the actual result before continuing."})
+		emit(Event{Kind: "incomplete", Op: "run", Text: "达到独立模型请求安全上限，最近一次终端命令仍未成功。"})
 		return
 	}
-	current = append(current, Message{Role: "assistant", Content: "Tool step budget reached; continue on request."})
-	emit(Event{Kind: "incomplete", Text: "达到本轮工具步数上限，任务尚未得到最终确认；可以继续。"})
+	current = append(current, Message{Role: "assistant", Content: "Model request safety limit reached; continue on request."})
+	emit(Event{Kind: "incomplete", Text: "达到独立模型请求安全上限，任务尚未得到最终确认；可以继续。"})
 }
 
 func newApp() *App {
@@ -1432,6 +1488,11 @@ func (a *App) handler() http.Handler {
 			return
 		}
 		a.mu.Lock()
+		if a.runChatID != "" && a.state.Active != a.runChatID {
+			a.mu.Unlock()
+			writeJSON(w, 409, map[string]string{"error": "请返回任务所属对话再审批"})
+			return
+		}
 		ch := a.pending[req.ID]
 		if ch != nil {
 			delete(a.pending, req.ID)
@@ -1473,6 +1534,7 @@ func (a *App) handler() http.Handler {
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		a.busy = true
+		a.runChatID = a.state.Active
 		a.cancel = cancel
 		a.runID = in.RequestID
 		if a.runID == "" || len(a.runID) > 128 {
@@ -1482,6 +1544,9 @@ func (a *App) handler() http.Handler {
 			chat.InFlight = true
 			chat.Recovery = nil
 			if c.ProfileID != "" {
+				if chat.Config.Workspace != c.Workspace {
+					chat.WorkspaceExplicit = true
+				}
 				chat.Config = safeConfig(c)
 			}
 			if chat.Title == "新对话" {
@@ -1503,13 +1568,15 @@ func (a *App) handler() http.Handler {
 			}
 			a.mu.Lock()
 			a.syncChatLocked()
-			if chat := a.activeLocked(); chat != nil {
+			if chat := a.workingChatLocked(); chat != nil {
 				chat.InFlight = false
 				chat.Recovery = nil
 			}
 			a.busy = false
 			a.cancel = nil
 			a.runID = ""
+			a.runChatID = ""
+			a.loadChatLocked(a.state.Active)
 			_ = a.saveLocked()
 			a.mu.Unlock()
 		}()
@@ -1644,10 +1711,11 @@ func main() {
 		return
 	}
 	defer release()
-	if samePath(*dir, dataDir()) {
-		ensureDefaultWorkspace()
-	}
 	a := newApp()
+	a.defaultWorkspace = installedWorkspace()
+	if samePath(*dir, dataDir()) {
+		a.defaultWorkspace = ensureDefaultWorkspace()
+	}
 	a.canUpdate = runtime.GOOS == "windows" && !*noBrowser && !*smokeWindow
 	if e := a.loadStore(*dir); e != nil {
 		fail(e)

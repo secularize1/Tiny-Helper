@@ -223,7 +223,7 @@ func (a *App) compactContextAPI(w http.ResponseWriter, r *http.Request) {
 func (a *App) saveReplayMarkers(m map[string]bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	chat := a.activeLocked()
+	chat := a.workingChatLocked()
 	if chat == nil {
 		return fmt.Errorf("对话不存在")
 	}

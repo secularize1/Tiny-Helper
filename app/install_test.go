@@ -15,6 +15,7 @@ func TestSeedInstallerWorkspaceWithoutOverwriting(t *testing.T) {
 	}{
 		{&Chat{Config: Config{Mode: "native"}}, d},
 		{&Chat{Config: Config{Mode: "native", Workspace: other}}, other},
+		{&Chat{Config: Config{Mode: "native"}, WorkspaceExplicit: true}, ""},
 		{&Chat{Config: Config{Mode: "chat"}}, d},
 		{&Chat{Config: Config{Mode: "native"}, Events: []Event{{Kind: "user", Text: "old task"}}}, ""},
 		{&Chat{Config: Config{Mode: "native"}, History: []Message{{Role: "user", Content: "old task"}}}, ""},
@@ -61,5 +62,18 @@ func TestCreateDefaultWorkspace(t *testing.T) {
 	}
 	if got := createDefaultWorkspace("relative", sentinel); got != "" {
 		t.Fatal("unexpected workspace", got)
+	}
+}
+
+// A default folder may not resolve to an entire disk via a junction/link.
+func TestAutomaticWorkspaceRejectsRootLink(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "default")
+	volume := filepath.VolumeName(root) + string(filepath.Separator)
+	if e := os.Symlink(volume, link); e != nil {
+		t.Skip("symlink creation unavailable: " + e.Error())
+	}
+	if got := usableInstallWorkspace(link); got != "" {
+		t.Fatalf("root symlink accepted as automatic workspace: %q", got)
 	}
 }
