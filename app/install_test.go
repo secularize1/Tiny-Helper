@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,7 +10,7 @@ import (
 func TestSeedInstallerWorkspaceWithoutOverwriting(t *testing.T) {
 	d := t.TempDir()
 	other := t.TempDir()
-	for _, tc := range []struct {
+	for n, tc := range []struct {
 		chat *Chat
 		want string
 	}{
@@ -20,7 +21,12 @@ func TestSeedInstallerWorkspaceWithoutOverwriting(t *testing.T) {
 		{&Chat{Config: Config{Mode: "native"}, Events: []Event{{Kind: "user", Text: "old task"}}}, ""},
 		{&Chat{Config: Config{Mode: "native"}, History: []Message{{Role: "user", Content: "old task"}}}, ""},
 	} {
+		tc.chat.ID = fmt.Sprintf("seed-%d", n)
 		seedInstallWorkspace(tc.chat, d)
+		if tc.want == d {
+			assertDatedWorkspace(t, d, tc.chat.Config.Workspace)
+			continue
+		}
 		if tc.chat.Config.Workspace != tc.want {
 			t.Fatal(tc.chat.Config.Workspace, tc.want)
 		}

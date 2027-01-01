@@ -230,11 +230,14 @@ func (a *App) selectWorkspaceAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if path != old || !chat.WorkspaceExplicit {
 		oldExplicit := chat.WorkspaceExplicit
+		oldWorkspaceError := chat.WorkspaceError
 		chat.Config.Workspace = path
 		chat.WorkspaceExplicit = true
+		chat.WorkspaceError = ""
 		if err := a.saveLocked(); err != nil {
 			chat.Config.Workspace = old
 			chat.WorkspaceExplicit = oldExplicit
+			chat.WorkspaceError = oldWorkspaceError
 			writeJSON(w, 500, map[string]string{"error": "本地保存失败：" + err.Error()})
 			return
 		}

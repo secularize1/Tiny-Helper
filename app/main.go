@@ -153,7 +153,8 @@ type App struct {
 	state                *DiskState
 	vault                map[string]string
 	storePath            string
-	defaultWorkspace     string // validated app-wide startup default for fresh conversations
+	defaultWorkspace     string // validated app-wide startup root for fresh conversations
+	requireWorkspace     bool   // standard app startup, not isolated preview fixtures
 	lastSave             time.Time
 	lastSaveSize         int64
 	streamText           strings.Builder
@@ -1546,6 +1547,7 @@ func (a *App) handler() http.Handler {
 			if c.ProfileID != "" {
 				if chat.Config.Workspace != c.Workspace {
 					chat.WorkspaceExplicit = true
+					chat.WorkspaceError = ""
 				}
 				chat.Config = safeConfig(c)
 			}
@@ -1712,8 +1714,8 @@ func main() {
 	}
 	defer release()
 	a := newApp()
-	a.defaultWorkspace = installedWorkspace()
 	if samePath(*dir, dataDir()) {
+		a.requireWorkspace = true
 		a.defaultWorkspace = ensureDefaultWorkspace()
 	}
 	a.canUpdate = runtime.GOOS == "windows" && !*noBrowser && !*smokeWindow

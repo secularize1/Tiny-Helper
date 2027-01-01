@@ -27,7 +27,7 @@ function InstallApp([string]$chosenWorkspace, [string]$expectedWorkspace = $chos
     if ($entry.UninstallString -notlike "*unins000.exe*") { throw 'Uninstall command missing' }
     if ((Get-ItemProperty $prefs).DefaultWorkspace -ine $expectedWorkspace -or -not (Test-Path $expectedWorkspace -PathType Container)) { throw 'Default workspace was not created and registered' }
 }
-function OpenAndClose([string]$expectedWorkspace) {
+function OpenAndClose([string]$expectedWorkspace, [string]$priorChatWorkspace = "") {
     if (-not (Test-Path $data)) { $null = New-Item -ItemType Directory -Path $data }
     $receipt = Join-Path $data ('.tinyhelper-ready-' + [guid]::NewGuid().ToString('N') + '0011223344556677')
     $restartArgs = '--update-receipt "' + $receipt + '"'
@@ -41,10 +41,25 @@ function OpenAndClose([string]$expectedWorkspace) {
     if (-not $ready) { throw 'Installed EXE did not initialize the native desktop UI' }
     if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Installed app did not refresh its own registered version' }
     $state = Get-Content -Raw (Join-Path $data 'state.json') | ConvertFrom-Json
-    if ($state.chats[0].config.workspace -ine $expectedWorkspace) { throw 'App did not adopt/preserve the expected workspace' }
+    $actualWorkspace = $state.chats[0].config.workspace
+    $chatFolder = Split-Path -Path $actualWorkspace -Leaf
+    $dateFolder = Split-Path -Path (Split-Path -Path $actualWorkspace -Parent) -Leaf
+    if ($chatFolder -notmatch '^chat-[0-9a-f]{20}(-[0-9]+)?$' -or $dateFolder -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "Expected a date/chat workspace, got $actualWorkspace" }
+    if ($priorChatWorkspace -ne "" -and $actualWorkspace -ine $priorChatWorkspace) { throw 'Existing conversation workspace changed after reinstall' }
+    # Windows TEMP may have an 8.3 alias; test actual directory identity
+    # rather than comparing a short and a canonical path spelling.
+    $expectedChild = Join-Path (Join-Path $expectedWorkspace $dateFolder) $chatFolder
+    if (-not (Test-Path -LiteralPath $expectedChild -PathType Container)) { throw 'App did not create the conversation under the selected default root' }
+    $marker = '.workspace-fixture-' + [guid]::NewGuid().ToString('N')
+    $fixtureMarker = Join-Path $expectedChild $marker
+    Set-Content -LiteralPath $fixtureMarker -Value $marker -Encoding ascii
+    try {
+        if ((Get-Content -LiteralPath (Join-Path $actualWorkspace $marker)) -ne $marker) { throw 'App workspace does not identify the expected directory' }
+    } finally { Remove-Item -LiteralPath $fixtureMarker -Force }
     $p.Refresh()
     if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(30000)) { throw 'Installed app did not close gracefully' }
     if ($p.ExitCode -ne 0) { throw "Installed app exit $($p.ExitCode)" }
+    return $actualWorkspace
 }
 function AddResiduals {
     Set-Content -LiteralPath (Join-Path $data 'update.log') -Value 'update-log-fixture'
@@ -77,7 +92,7 @@ try {
     Set-Content -LiteralPath (Join-Path $workspace 'keep.txt') -Value 'workspace sentinel' -Encoding ascii
     # Exercise exact registered version refresh after a normal GUI start.
     Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value '0.0.0'
-    OpenAndClose $workspace
+    $firstChatWorkspace = OpenAndClose $workspace
     AddResiduals
     $stateHash = (Get-FileHash -Algorithm SHA256 (Join-Path $data 'state.json')).Hash
     UninstallApp $false
@@ -90,7 +105,7 @@ try {
     # remain unchanged. Explicit full cleanup must remove all app data and an
     # installer-created empty directory, never the user's existing project.
     InstallApp $emptyWorkspace
-    OpenAndClose $workspace
+    $null = OpenAndClose $workspace $firstChatWorkspace
     AddResiduals
     UninstallApp $true
     if (Test-Path $data) { throw "Full uninstall left app data: $((Get-ChildItem -Force $data).Name -join ', ')" }

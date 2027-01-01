@@ -29,6 +29,7 @@ type Chat struct {
 	Updated           int64     `json:"updated"`
 	Config            Config    `json:"config"`
 	WorkspaceExplicit bool      `json:"workspaceExplicit,omitempty"` // includes an intentional empty selection
+	WorkspaceError    string    `json:"-"`                           // runtime status, not history
 	Events            []Event   `json:"events"`
 	History           []Message `json:"history,omitempty"`
 	CompactedGroups   []string  `json:"compactedGroups,omitempty"`
@@ -68,6 +69,7 @@ type PublicState struct {
 	Chats             []ChatSummary   `json:"chats"`
 	Active            string          `json:"active"`
 	Config            Config          `json:"config"`
+	WorkspaceError    string          `json:"workspaceError,omitempty"`
 	Events            []Event         `json:"events"`
 	Busy              bool            `json:"busy"`
 	RunID             string          `json:"runID,omitempty"`
@@ -162,7 +164,7 @@ func (a *App) loadStore(dir string) error {
 		a.state.Active = a.state.Chats[0].ID
 	}
 	for _, chat := range a.state.Chats {
-		seedInstallWorkspace(chat, a.defaultWorkspace)
+		a.seedChatWorkspace(chat)
 	}
 	a.loadChatLocked(a.state.Active)
 	return a.saveLocked()
@@ -256,6 +258,7 @@ func (a *App) publicLocked() PublicState {
 	sort.SliceStable(p.Chats, func(i, j int) bool { return p.Chats[i].Updated > p.Chats[j].Updated })
 	if c := a.activeLocked(); c != nil {
 		p.Config = safeConfig(normalizeConfig(c.Config))
+		p.WorkspaceError = c.WorkspaceError
 		if profile := a.profileLocked(p.Config.ProfileID); profile != nil {
 			// Managed budgets belong to the connection+model, not a stale
 			// snapshot in an older conversation. Conflicting legacy budgets
@@ -373,7 +376,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 		}
 		cfg.Workspace = "" // inherit model settings, not the prior project directory
 		chat := &Chat{ID: randomToken(), Title: "新对话", Updated: time.Now().UnixMilli(), Config: cfg, Events: []Event{}}
-		seedInstallWorkspace(chat, a.defaultWorkspace)
+		a.seedChatWorkspace(chat)
 		a.state.Chats = append(a.state.Chats, chat)
 		a.loadChatLocked(chat.ID)
 		a.saveResponse(w)
@@ -466,7 +469,7 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			cfg := defaultConfig()
 			cfg.AllowEdits = allowEdits
 			chat := &Chat{ID: randomToken(), Title: "新对话", Config: cfg, Updated: time.Now().UnixMilli(), Events: []Event{}}
-			seedInstallWorkspace(chat, a.defaultWorkspace)
+			a.seedChatWorkspace(chat)
 			a.state.Chats = append(a.state.Chats, chat)
 		}
 		if a.state.Active == req.ID {
@@ -522,13 +525,16 @@ func (a *App) stateAPI(mux *http.ServeMux) {
 			if next != chat.Config || budgetChanged {
 				old := chat.Config
 				oldExplicit := chat.WorkspaceExplicit
+				oldWorkspaceError := chat.WorkspaceError
 				if next.Workspace != old.Workspace {
 					chat.WorkspaceExplicit = true
+					chat.WorkspaceError = ""
 				}
 				chat.Config = next
 				if err := a.saveLocked(); err != nil {
 					chat.Config = old
 					chat.WorkspaceExplicit = oldExplicit
+					chat.WorkspaceError = oldWorkspaceError
 					if budgetChanged {
 						p.ModelBudgets = oldBudgets
 					}
